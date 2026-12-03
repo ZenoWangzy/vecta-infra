@@ -91,7 +91,7 @@ def behaviour() -> None:
         bad_dest = root / "unreachable"
         failed = run_script(f"file://{root / 'missing.git'}", sha, bad_dest)
         assert failed.returncode != 0, "an unreachable remote must fail the step"
-        assert "failed after 3 attempts" in failed.stderr, failed.stderr
+        assert "failed after 1 attempt(s) (max 3)" in failed.stderr, failed.stderr
         assert TOKEN not in failed.stdout + failed.stderr, "token must never reach the log"
 
 
