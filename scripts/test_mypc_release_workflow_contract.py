@@ -620,9 +620,8 @@ class ReviewRoundOneWorkflowTests(unittest.TestCase):
                 text=True,
                 capture_output=True,
             )
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        summary_text = summary.read_text()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            summary_text = summary.read_text()
         self.assertIn("timed out waiting for a successful exact-SHA", summary_text)
         self.assertIn("等待 Postsubmit validate 完成后重新运行发布工作流", summary_text)
         self.assertIn("a" * 40, summary_text)
