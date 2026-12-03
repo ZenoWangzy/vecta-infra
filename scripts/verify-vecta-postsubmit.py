@@ -450,7 +450,7 @@ def verify(
     exact_runs = runs_for(sha)
     missing_evidence = (
         EvidencePending
-        if any(run.get("status") in {"queued", "in_progress"} for run in exact_runs)
+        if any(run.get("status") != "completed" for run in exact_runs)
         else EvidenceMissing
     )
     exact_verdict = find_evidence_verdict(
