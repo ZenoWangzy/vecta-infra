@@ -62,6 +62,10 @@ class EvidencePending(EvidenceError):
     """The evidence job has not produced a completed verdict yet."""
 
 
+class EvidenceMissing(EvidencePending):
+    """No exact-SHA run exists and ancestor evidence does not cover this SHA."""
+
+
 class EvidenceRejected(EvidenceError):
     """The exact-SHA evidence job completed without success."""
 
@@ -261,12 +265,12 @@ def select_newest_green_sha(
     live_sha: str,
     evidence_for_sha: Callable[[str], EvidenceResult],
 ) -> tuple[str | None, str | None]:
-    """Select the first exact-green SHA newer than live, retaining newest pending SHA."""
+    """Select the first evidenced SHA newer than live, retaining newest pending SHA."""
     saw_newer_sha = False
     pending_sha = None
     for candidate_sha in candidate_shas:
         if candidate_sha == live_sha:
-            return (None, pending_sha) if saw_newer_sha else (live_sha, None)
+            return (None, pending_sha) if pending_sha else (live_sha, None)
         saw_newer_sha = True
         try:
             evidence_for_sha(candidate_sha)
@@ -417,14 +421,13 @@ def verify(
         # it GitHub returns the last 100 completed runs in full — about 1.2 MB
         # — to find the one or two that matter, and on a slow link that response
         # arrives truncated (http.client.IncompleteRead), failing the gate for a
-        # commit whose Postsubmit is green. Scope to CI, retaining exact-SHA and
-        # completed filters; leave branch and event unfiltered so manual and
+        # commit whose Postsubmit is green. Retain the exact-SHA filter, including
+        # pending runs so absence is distinct from work in flight; manual and
         # train revalidations are included. find_evidence re-checks
         # identity/branch/event/job.
         payload = client.get_json(
             f"/repos/{repo}/actions/workflows/ci.yml/runs",
             {
-                "status": "completed",
                 "head_sha": candidate_sha,
                 "per_page": "100",
             },
@@ -444,20 +447,23 @@ def verify(
             raise EvidenceError("GitHub evidence API omitted jobs")
         return jobs
 
+    exact_runs = runs_for(sha)
+    missing_evidence = EvidencePending if exact_runs else EvidenceMissing
     exact_verdict = find_evidence_verdict(
-        runs_for(sha), jobs_for_run, sha=sha, branch=branch
+        exact_runs, jobs_for_run, sha=sha, branch=branch
     )
     if exact_verdict is not None:
         run_id, job_id, conclusion = exact_verdict
         if conclusion == "success":
             return EvidenceResult(run_id, job_id, sha)
+        missing_evidence = EvidenceRejected
         if vecta_root is None:
             raise EvidenceRejected(
                 f"exact-SHA {POSTSUBMIT_JOB_NAME!r} job concluded {conclusion!r}"
             )
 
     if vecta_root is None:
-        raise EvidencePending(
+        raise missing_evidence(
             f"successful exact-SHA {POSTSUBMIT_JOB_NAME!r} job for SHA {sha}"
         )
 
@@ -480,7 +486,7 @@ def verify(
         ),
     )
     if selected is None:
-        raise EvidencePending(
+        raise missing_evidence(
             f"successful exact-SHA {POSTSUBMIT_JOB_NAME!r} job for SHA {sha} "
             f"(checked {len(ancestor_shas)} ancestors)"
         )
@@ -516,7 +522,7 @@ def verify(
     prefixes, recipe_paths = load_prefix_table(vecta_root)
     offending = diff_affects_image(paths, prefixes, recipe_paths)
     if offending:
-        raise EvidencePending(
+        raise missing_evidence(
             f"ancestor {ancestor_sha} has postsubmit evidence but "
             f"the exact-SHA {POSTSUBMIT_JOB_NAME!r} job for {sha} is still missing; "
             "image-affecting path(s) are not covered by ancestor evidence: "
@@ -594,7 +600,7 @@ def main() -> int:
 
             evidence_cache: dict[str, EvidenceResult | EvidenceRejected] = {}
 
-            def exact_evidence_for_sha(candidate_sha: str) -> EvidenceResult:
+            def evidence_for_sha(candidate_sha: str) -> EvidenceResult:
                 cached = evidence_cache.get(candidate_sha)
                 if isinstance(cached, EvidenceRejected):
                     raise cached
@@ -607,7 +613,12 @@ def main() -> int:
                         branch=args.branch,
                         token=token,
                         api_url=api_url,
+                        vecta_root=Path(args.vecta_checkout) if args.vecta_checkout else None,
                     )
+                except EvidenceMissing as error:
+                    rejection = EvidenceRejected(str(error))
+                    evidence_cache[candidate_sha] = rejection
+                    raise rejection from error
                 except EvidenceRejected as error:
                     evidence_cache[candidate_sha] = error
                     raise
@@ -617,7 +628,7 @@ def main() -> int:
             selected_sha = select_newest_green_sha_with_wait(
                 candidate_shas,
                 live_sha,
-                exact_evidence_for_sha,
+                evidence_for_sha,
                 wait_seconds=getattr(args, "wait_seconds", 600),
                 poll_seconds=getattr(args, "poll_seconds", 15),
             )

@@ -268,19 +268,21 @@ def release_source_plan_proof(workflow: dict[str, object]) -> None:
     assert validate.get("outputs", {}).get("source_sha") == "${{ steps.postsubmit.outputs.sha }}"
     assert validate.get("outputs", {}).get("services") == "${{ steps.plan.outputs.services }}"
     assert build.get("with", {}).get("source_sha") == "${{ needs.validate.outputs.source_sha }}"
-    expected_images = "${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}"
+    expected_services = "${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}"
+    expected_images = "${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.image_names }}"
     build_if = " ".join(str(build.get("if", "")).split())
     assert build_if == (
         "inputs.dry_run != true && "
         "(inputs.scoped_manifest != '' && inputs.services != '' || "
-        "inputs.scoped_manifest == '' && needs.validate.outputs.services != '')"
+        "inputs.scoped_manifest == '' && "
+        "(needs.validate.outputs.services != '' || needs.validate.outputs.build_full_image_set == 'true'))"
     )
     assert build.get("with", {}).get("image_names") == expected_images
     deploy_step = next(
         step for step in steps_for(workflow, "deploy")
         if step.get("name") == "Deploy or print dry-run plan"
     )
-    assert deploy_step.get("env", {}).get("RELEASE_SERVICES") == expected_images
+    assert deploy_step.get("env", {}).get("RELEASE_SERVICES") == expected_services
 
 
 class ReleaseAcceptanceOutcomeTests(unittest.TestCase):
@@ -429,17 +431,17 @@ def main() -> None:
     require("default: false")
     require("runs-on: [self-hosted, mypc, prod-build]")
     require("environment: production")
-    require("source_sha must be a full lowercase 40-character SHA for hotfix or scoped release")
+    require("source_sha must be a full lowercase 40-character SHA when supplied; required for hotfix or scoped release")
     require("scripts/verify-vecta-postsubmit.py")
     require("--branch main")
     require("--candidate-shas")
     require("--live-sha")
     require("gh api repos/ZenoWangzy/vecta/commits/main --jq .sha")
-    require("selecting latest Vecta main SHA")
+    require("inputs.source_sha == ''")
     require("source_sha: ${{ steps.postsubmit.outputs.sha }}")
     require("source_sha: ${{ needs.validate.outputs.source_sha }}")
     require("uses: ./.github/workflows/build-mypc-images.yml")
-    require("image_names: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}")
+    require("image_names: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.image_names }}")
     require("MYPC_NEXUS_ADMIN_PASSWORD: ${{ secrets.MYPC_NEXUS_ADMIN_PASSWORD }}")
     require("VECTA_READ_TOKEN: ${{ secrets.VECTA_READ_TOKEN }}")
     require("DEPLOY_HOST: root@127.0.0.1")
@@ -595,6 +597,89 @@ def main() -> None:
     print("mypc release workflow contract: PASS")
 
 
+class ReviewRoundTwoWorkflowTests(unittest.TestCase):
+    def run_step(self, name, env, scripts):
+        workflow = parse_workflow_yaml(RELEASE)
+        step = next(step for step in steps_for(workflow, "validate") if step.get("name") == name)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            for relative, content in scripts.items():
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+                target.chmod(0o755)
+            output = root / "output"
+            probe = root / "probe"
+            result = subprocess.run(
+                ["bash", "-c", step["run"]], cwd=root, text=True, capture_output=True,
+                env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
+                     "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(root), "PROBE": str(probe), **env},
+            )
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
+            return result, outputs, probe.read_text() if probe.exists() else ""
+
+    def test_explicit_source_is_retained_and_empty_input_selects_newest_green(self):
+        requested, head, green, live = (digit * 40 for digit in "1234")
+        workflow = parse_workflow_yaml(RELEASE)
+        source_input = workflow["on"]["workflow_dispatch"]["inputs"]["source_sha"]
+        self.assertFalse(source_input["required"])
+        candidate = next(step for step in steps_for(workflow, "validate") if step.get("id") == "postsubmit")
+        self.assertEqual(candidate["env"]["SELECT_FROM_MAIN"],
+                         "${{ inputs.mode == 'release' && inputs.scoped_manifest == '' && inputs.source_sha == '' }}")
+        for explicit, expected in ((requested, requested), ("", green)):
+            with self.subTest(source_sha=explicit):
+                env = {"REQUESTED_SOURCE_SHA": explicit, "RELEASE_MODE": "release", "SCOPED_MANIFEST": ""}
+                result, selected, _ = self.run_step("Select release source SHA", env, {
+                    "bin/gh": f"#!/bin/bash\nprintf '%s\\n' '{head}'\n",
+                })
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(selected["sha"], explicit or head)
+                result, verified, arguments = self.run_step(
+                    "Select newest green Postsubmit SHA and validate source",
+                    {"SOURCE_SHA": selected["sha"], "LIVE_SHA": live,
+                     "SELECT_FROM_MAIN": "false" if explicit else "true"},
+                    {
+                        "bin/git": f'#!/bin/bash\nif [[ "$3" == rev-list ]]; then printf "%s\\n" {head} {green} {live}; fi\n',
+                        "bin/python3": f'#!/bin/bash\nprintf "%s\\n" "$@" > "$PROBE"\necho "selected Vecta release source SHA: {expected}"\n',
+                    },
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(verified["sha"], expected)
+                self.assertIn("--vecta-checkout\nvecta", arguments)
+                self.assertIn("--sha\n" + requested if explicit else "--candidate-shas\n", arguments)
+
+    def test_malformed_explicit_source_is_rejected(self):
+        result, _, _ = self.run_step("Validate workflow inputs", {
+            "REQUESTED_SOURCE_SHA": "invalid", "RELEASE_MODE": "release", "SCOPED_MANIFEST": "",
+        }, {})
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("source_sha must be a full lowercase 40-character SHA", result.stderr)
+
+    def test_legacy_controller_builds_full_image_set_and_preserves_input_services(self):
+        for requested in ("", "admin-console"):
+            with self.subTest(services=requested):
+                result, output, _ = self.run_step("Print diff-derived service plan", {
+                    "REQUESTED_SERVICES": requested,
+                }, {"vecta/scripts/release/mypc-release.sh": "#!/bin/bash\nexit 64\n"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, {"services": requested, "image_names": "", "build_full_image_set": "true"})
+                self.assertEqual(len(result.stderr.splitlines()), 1)
+                self.assertIn("building full image set", result.stderr)
+
+    def test_supported_controller_uses_derived_images_and_services(self):
+        result, output, _ = self.run_step("Print diff-derived service plan", {
+            "SOURCE_SHA": "1" * 40, "PREVIOUS_SHA": "2" * 40,
+            "RELEASE_MODE": "release", "REQUESTED_SERVICES": "admin-console",
+        }, {"vecta/scripts/release/mypc-release.sh":
+            '#!/bin/bash\nwhile (($#)); do\ncase "$1" in\n--plan-only) echo services=admin-console,employee-runtime; exit 0;;\nesac\nshift\ndone\nexit 64\n'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, {"services": "admin-console,employee-runtime", "image_names": "admin-console,employee-runtime"})
+
+    def test_current_workflow_contract(self):
+        release_source_plan_proof(parse_workflow_yaml(RELEASE))
+
+
 class ReviewRoundOneWorkflowTests(unittest.TestCase):
     def test_timeout_reason_is_written_to_the_workflow_step_summary(self) -> None:
         workflow = parse_workflow_yaml(RELEASE)
@@ -630,7 +715,9 @@ class ReviewRoundOneWorkflowTests(unittest.TestCase):
 if __name__ == "__main__":
     main()
     review_result = unittest.TextTestRunner(verbosity=2).run(
-        unittest.defaultTestLoader.loadTestsFromTestCase(ReviewRoundOneWorkflowTests)
+        unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in (
+            ReviewRoundOneWorkflowTests, ReviewRoundTwoWorkflowTests,
+        ))
     )
     if not review_result.wasSuccessful():
         raise SystemExit(1)

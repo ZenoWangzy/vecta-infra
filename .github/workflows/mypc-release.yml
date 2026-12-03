@@ -7,7 +7,7 @@ name: Release Vecta on mypc
         type: string
         required: false
         default: ""
-        description: Required for hotfix or scoped release; normal release selects the latest Vecta main SHA
+        description: Optional release candidate; leave empty to select the newest green main SHA. Required for hotfix or scoped release
       mode:
         type: choice
         required: true
@@ -50,6 +50,8 @@ jobs:
     outputs:
       source_sha: ${{ steps.postsubmit.outputs.sha }}
       services: ${{ steps.plan.outputs.services }}
+      image_names: ${{ steps.plan.outputs.image_names }}
+      build_full_image_set: ${{ steps.plan.outputs.build_full_image_set }}
     timeout-minutes: 240
     steps:
       - name: Checkout infra contract
@@ -84,9 +86,9 @@ jobs:
             echo 'mode must be release or hotfix' >&2
             exit 64
           }
-          if [[ "$RELEASE_MODE" == hotfix || -n "$SCOPED_MANIFEST" ]]; then
+          if [[ -n "$REQUESTED_SOURCE_SHA" || "$RELEASE_MODE" == hotfix || -n "$SCOPED_MANIFEST" ]]; then
             [[ "$REQUESTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-              echo 'source_sha must be a full lowercase 40-character SHA for hotfix or scoped release' >&2
+              echo 'source_sha must be a full lowercase 40-character SHA when supplied; required for hotfix or scoped release' >&2
               exit 64
             }
           fi
@@ -100,7 +102,7 @@ jobs:
           GH_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ "$RELEASE_MODE" == hotfix || -n "$SCOPED_MANIFEST" ]]; then
+          if [[ -n "$REQUESTED_SOURCE_SHA" ]]; then
             source_sha="$REQUESTED_SOURCE_SHA"
           else
             source_sha="$(gh api repos/ZenoWangzy/vecta/commits/main --jq .sha)"
@@ -108,9 +110,6 @@ jobs:
               echo 'could not resolve the latest Vecta main SHA' >&2
               exit 75
             }
-            if [[ -n "$REQUESTED_SOURCE_SHA" && "$REQUESTED_SOURCE_SHA" != "$source_sha" ]]; then
-              echo "selecting latest Vecta main SHA $source_sha instead of requested source_sha $REQUESTED_SOURCE_SHA" >&2
-            fi
           fi
           printf 'sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
           echo "selected Vecta source SHA: $source_sha"
@@ -180,7 +179,7 @@ jobs:
             python3 scripts/verify-vecta-postsubmit.py \
               --repo ZenoWangzy/vecta --branch main \
               --candidate-shas "$candidate_shas" --live-sha "$LIVE_SHA" \
-              --wait-seconds 600 --poll-seconds 15 2>&1 | tee "$log"
+              --vecta-checkout vecta --wait-seconds 600 --poll-seconds 15 2>&1 | tee "$log"
             rc=${PIPESTATUS[0]}
             set -e
             if [[ "$rc" -eq 0 ]]; then
@@ -209,7 +208,7 @@ jobs:
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
           LIVE_SHA: ${{ steps.live.outputs.sha }}
-          SELECT_FROM_MAIN: ${{ inputs.mode == 'release' && inputs.scoped_manifest == '' }}
+          SELECT_FROM_MAIN: ${{ inputs.mode == 'release' && inputs.scoped_manifest == '' && inputs.source_sha == '' }}
           VECTA_READ_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
 
       - name: Verify approved backport and exact Postsubmit evidence
@@ -252,6 +251,11 @@ jobs:
           AGENT_HOME: /home/github-runner/.vecta-agent/mypc-release
         run: |
           set -euo pipefail
+          if ! grep -q -- '--plan-only)' vecta/scripts/release/mypc-release.sh; then
+            echo 'mypc-release: selected controller has no --plan-only; building full image set and using input services' >&2
+            printf 'services=%s\nimage_names=\nbuild_full_image_set=true\n' "$REQUESTED_SERVICES" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           args=(--source-sha "$SOURCE_SHA" --mode "$RELEASE_MODE" --baseline-sha "$PREVIOUS_SHA" --plan-only)
           if [[ -n "$REQUESTED_SERVICES" ]]; then args+=(--services "$REQUESTED_SERVICES"); fi
           plan_output="$(bash vecta/scripts/release/mypc-release.sh "${args[@]}")"
@@ -261,19 +265,21 @@ jobs:
           }
           derived_services="$(sed -n 's/^services=//p' <<< "$plan_output" | tail -n 1)"
           printf 'services=%s\n' "$derived_services" >> "$GITHUB_OUTPUT"
+          printf 'image_names=%s\n' "$derived_services" >> "$GITHUB_OUTPUT"
           printf 'mypc-release: build and deploy services=%s\n' "${derived_services:-none}"
 
   build:
     if: >-
       inputs.dry_run != true &&
       (inputs.scoped_manifest != '' && inputs.services != '' ||
-       inputs.scoped_manifest == '' && needs.validate.outputs.services != '')
+       inputs.scoped_manifest == '' &&
+       (needs.validate.outputs.services != '' || needs.validate.outputs.build_full_image_set == 'true'))
     needs: validate
     uses: ./.github/workflows/build-mypc-images.yml
     with:
       source_sha: ${{ needs.validate.outputs.source_sha }}
       source_branch: main
-      image_names: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}
+      image_names: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.image_names }}
     secrets:
       MYPC_NEXUS_ADMIN_PASSWORD: ${{ secrets.MYPC_NEXUS_ADMIN_PASSWORD }}
       VECTA_READ_TOKEN: ${{ secrets.VECTA_READ_TOKEN }}
