@@ -581,37 +581,39 @@ class AncestorFallbackVerifyTests(unittest.TestCase):
                         self.assertEqual(MODULE.main(), 0)
                     self.assertIn(f"selected Vecta release source SHA: {expected}", output.getvalue())
 
-    def test_candidate_with_in_progress_exact_run_waits_for_its_evidence(self) -> None:
-        now = [0.0]
-        tip = self.SHA_TIP
-        base_client = self._fake_client(["packages/demo/src/index.ts"])
+    def test_candidate_with_unfinished_exact_run_waits_for_its_evidence(self) -> None:
+        for status in ("queued", "in_progress", "waiting", "requested", "pending"):
+            with self.subTest(status=status):
+                now = [0.0]
+                tip = self.SHA_TIP
+                base_client = self._fake_client(["packages/demo/src/index.ts"])
 
-        class PendingClient(base_client):
-            def get_json(self, path, query):
-                if path.endswith("/runs") and query["head_sha"] == tip:
-                    self_status = "completed" if now[0] else "in_progress"
-                    return {"workflow_runs": [run(sha=tip, status=self_status)]}
-                return super().get_json(path, query)
+                class PendingClient(base_client):
+                    def get_json(self, path, query):
+                        if path.endswith("/runs") and query["head_sha"] == tip:
+                            self_status = "completed" if now[0] else status
+                            return {"workflow_runs": [run(sha=tip, status=self_status)]}
+                        return super().get_json(path, query)
 
-        args = argparse.Namespace(
-            repo="ZenoWangzy/vecta", sha=None, branch="main",
-            candidate_shas=f"{tip}\n{self.SHA_ANCESTOR}",
-            live_sha=self.SHA_ANCESTOR, vecta_checkout=str(self.vecta_root),
-            wait_seconds=3, poll_seconds=1,
-        )
-        output = io.StringIO()
-        with (
-            patch.object(MODULE, "parse_args", return_value=args),
-            patch.dict(os.environ, {"VECTA_READ_TOKEN": "fixture"}),
-            patch.object(MODULE, "GitHubClient", PendingClient),
-            patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
-            patch.object(MODULE.time, "sleep", side_effect=lambda delay: now.__setitem__(0, now[0] + delay)),
-            contextlib.redirect_stdout(output),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            self.assertEqual(MODULE.main(), 0)
-        self.assertEqual(now[0], 1)
-        self.assertIn(f"selected Vecta release source SHA: {tip}", output.getvalue())
+                args = argparse.Namespace(
+                    repo="ZenoWangzy/vecta", sha=None, branch="main",
+                    candidate_shas=f"{tip}\n{self.SHA_ANCESTOR}",
+                    live_sha=self.SHA_ANCESTOR, vecta_checkout=str(self.vecta_root),
+                    wait_seconds=3, poll_seconds=1,
+                )
+                output = io.StringIO()
+                with (
+                    patch.object(MODULE, "parse_args", return_value=args),
+                    patch.dict(os.environ, {"VECTA_READ_TOKEN": "fixture"}),
+                    patch.object(MODULE, "GitHubClient", PendingClient),
+                    patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+                    patch.object(MODULE.time, "sleep", side_effect=lambda delay: now.__setitem__(0, now[0] + delay)),
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(MODULE.main(), 0)
+                self.assertEqual(now[0], 1)
+                self.assertIn(f"selected Vecta release source SHA: {tip}", output.getvalue())
 
     def test_completed_candidate_without_verdict_is_skipped_without_waiting(self) -> None:
         tip = self.SHA_TIP
