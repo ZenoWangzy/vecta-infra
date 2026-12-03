@@ -159,21 +159,23 @@ select_egress() {
 }
 
 fetch_with_auth() {
+  local attempt_timeout="$1"
+  shift
   GIT_HTTP_LOW_SPEED_LIMIT=0 \
     LC_ALL=C \
     GIT_ASKPASS="$askpass" \
     GIT_ASKPASS_REQUIRE=force \
     GIT_TERMINAL_PROMPT=0 \
-    timeout 8m git "${egress_args[@]}" -C "$target" fetch "$@"
+    timeout "$attempt_timeout" git "${egress_args[@]}" -C "$target" fetch "$@"
 }
 
 fetch_exact() {
   local source="$1"
   [ "$source" != "$remote" ] || select_egress
   if [ "$source" = "$remote" ]; then
-    network_retry_command 'VectA exact-SHA fetch' fetch_with_auth --depth=1 "$source" "$SOURCE_SHA" || return 1
+    network_retry_command 'VectA exact-SHA fetch' fetch_with_auth 2m --depth=1 "$source" "$SOURCE_SHA" || return 1
   else
-    fetch_with_auth --depth=1 "$source" "$SOURCE_SHA" || return 1
+    fetch_with_auth 2m --depth=1 "$source" "$SOURCE_SHA" || return 1
   fi
   git -C "$target" fsck --connectivity-only "$SOURCE_SHA"
 }
@@ -186,7 +188,7 @@ fetch_main_from_github() {
   if [ "$shallow" = true ]; then
     history_args+=(--unshallow)
   fi
-  network_retry_command 'VectA main-history fetch' fetch_with_auth --no-tags \
+  network_retry_command 'VectA main-history fetch' fetch_with_auth 30m --no-tags \
     "${history_args[@]}" "$remote" +refs/heads/main:refs/remotes/origin/main || return 1
   git -C "$target" fsck --connectivity-only refs/remotes/origin/main || return 1
   vecta_main_history_is_complete "$target/.git" refs/remotes/origin/main || return 1

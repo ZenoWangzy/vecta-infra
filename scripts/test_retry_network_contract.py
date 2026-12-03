@@ -37,7 +37,7 @@ fake_step() {
       echo recovered
       ;;
     auth) echo 'could not read Username' >&2; return 1 ;;
-    missing) echo "fatal: couldn't find remote ref" >&2; return 1 ;;
+    missing) echo 'manifest for fixture:missing not found' >&2; return 1 ;;
   esac
 }
 network_retry_command 'contract probe' fake_step

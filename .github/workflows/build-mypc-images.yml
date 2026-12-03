@@ -151,36 +151,19 @@ jobs:
           if ! git -C "$target" cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then
             # The fetch script lives in the infra checkout it fetches, so bootstrap it at GITHUB_SHA first (bounded curl).
             boot="$(mktemp)"
-            trap 'rm -f "$boot"' EXIT
-            bootstrap_retry_delay() {
-              local attempt="$1" base
-              base=$((10 << (attempt - 1)))
-              sleep "$((base + RANDOM * (base + 1) / 32768))"
-            }
-            retry_bootstrap_download() {
-              local url="$1" destination="$2" attempt http_code curl_status
-              for attempt in 1 2 3; do
-                curl_status=0
-                http_code="$(curl -fsSL --connect-timeout 30 --max-time 60 -w '%{http_code}' \
-                  --config <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github.raw+json"\n' "$FETCH_TOKEN") \
-                  -o "$destination" "$url")" || curl_status=$?
-                if [ "$curl_status" -eq 0 ] && [[ "$http_code" =~ ^2[0-9]{2}$ ]]; then
-                  return 0
-                fi
-                echo "bootstrap download attempt $attempt failed (HTTP ${http_code:-unknown}, curl $curl_status)" >&2
-                if [[ "$http_code" =~ ^4[0-9]{2}$ && "$http_code" != 408 && "$http_code" != 429 ]]; then
-                  echo 'bootstrap download error is deterministic; not retrying' >&2
-                  return 1
-                fi
-                if [ "$attempt" -eq 3 ]; then
-                  echo 'bootstrap download failed after 3 attempts' >&2
-                  return 1
-                fi
-                bootstrap_retry_delay "$attempt"
-              done
-            }
-            retry_bootstrap_download \
-              "https://api.github.com/repos/ZenoWangzy/vecta-infra/contents/scripts/resilient-fetch.sh?ref=$GITHUB_SHA" "$boot"
+            retry="$(mktemp)"
+            auth_config="$(mktemp)"
+            trap 'rm -f -- "$boot" "$retry" "$auth_config"' EXIT
+            chmod 600 "$auth_config"
+            printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github.raw+json"\n' \
+              "$FETCH_TOKEN" > "$auth_config"
+            curl -fsSL --connect-timeout 30 --max-time 60 --retry 2 --retry-delay 10 \
+              --config "$auth_config" -o "$retry" \
+              "https://api.github.com/repos/ZenoWangzy/vecta-infra/contents/scripts/retry-network.sh?ref=$GITHUB_SHA"
+            source "$retry"
+            network_retry_command 'resilient-fetch bootstrap' curl -fsSL --connect-timeout 30 --max-time 60 \
+              --config "$auth_config" -o "$boot" \
+              "https://api.github.com/repos/ZenoWangzy/vecta-infra/contents/scripts/resilient-fetch.sh?ref=$GITHUB_SHA"
             bash "$boot" https://github.com/ZenoWangzy/vecta-infra.git "$GITHUB_SHA" "$target"
           fi
           git -C "$target" fsck --connectivity-only "$GITHUB_SHA"
