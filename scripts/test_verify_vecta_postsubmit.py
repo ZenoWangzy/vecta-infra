@@ -558,5 +558,81 @@ class AncestorFallbackVerifyTests(unittest.TestCase):
             self._verify(["packages/demo/src/index.ts"])
 
 
+class PostsubmitEvidenceWaitTests(unittest.TestCase):
+    def test_pending_evidence_waits_then_passes(self) -> None:
+        calls = 0
+        now = [0.0]
+        result = MODULE.EvidenceResult(11, 21, SHA)
+        status_output = io.StringIO()
+
+        def verify(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise MODULE.EvidencePending(f"Postsubmit validate job for SHA {SHA}")
+            return result
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        with (
+            patch.object(MODULE, "verify", side_effect=verify),
+            patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(MODULE.time, "sleep", side_effect=sleep),
+            contextlib.redirect_stderr(status_output),
+        ):
+            actual = MODULE.verify_with_wait(
+                repo="ZenoWangzy/vecta",
+                sha=SHA,
+                branch="main",
+                token="fixture",
+                api_url="https://api.github.com",
+                vecta_root=None,
+                wait_seconds=10,
+                poll_seconds=2,
+            )
+
+        self.assertEqual(actual, result)
+        self.assertEqual(calls, 2)
+        self.assertIn(f"waiting for Postsubmit validate job for SHA {SHA}", status_output.getvalue())
+
+    def test_pending_evidence_times_out_naming_the_missing_job(self) -> None:
+        calls = 0
+        now = [0.0]
+        missing = f"Postsubmit validate job for SHA {SHA}"
+        status_output = io.StringIO()
+
+        def verify(**kwargs):
+            nonlocal calls
+            calls += 1
+            raise MODULE.EvidencePending(missing)
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        with (
+            patch.object(MODULE, "verify", side_effect=verify),
+            patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(MODULE.time, "sleep", side_effect=sleep),
+            contextlib.redirect_stderr(status_output),
+        ):
+            with self.assertRaises(MODULE.EvidenceTimeout) as caught:
+                MODULE.verify_with_wait(
+                    repo="ZenoWangzy/vecta",
+                    sha=SHA,
+                    branch="main",
+                    token="fixture",
+                    api_url="https://api.github.com",
+                    vecta_root=None,
+                    wait_seconds=3,
+                    poll_seconds=1,
+                )
+
+        self.assertEqual(calls, 4)
+        self.assertIn(missing, str(caught.exception))
+        self.assertIn("timed out waiting for", str(caught.exception))
+        self.assertIn("waiting for Postsubmit validate", status_output.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -132,7 +132,7 @@ def publisher_preflight_proof(workflow: dict[str, object]) -> None:
     assert names.index(name) < names.index("Prepare authenticated acceptance credentials")
     assert names.index(name) < names.index("Deploy or print dry-run plan")
     assert step.get("if") == "inputs.scoped_manifest == ''", "dry runs must prepare the publisher too"
-    assert step.get("env") == {"REQUESTED_IMAGES": "${{ inputs.services }}"}
+    assert "env" not in step, "an optional service hint must not skip required publisher setup"
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -140,19 +140,15 @@ def publisher_preflight_proof(workflow: dict[str, object]) -> None:
         (root / "vecta").mkdir()
         helper = root / "scripts/prepare-scoped-fruit-publisher.sh"
         helper.write_text('set -eu\ntest "$1" = "$PWD/vecta"\ntouch prepared\n[ ! -f fail-prepare ]\n')
-        for services, expected in (("", True), ("fruit-industry-pack", True),
-                                   ("admin-console, fruit-industry-pack ", True),
-                                   ("admin-console,open-webui", False)):
-            marker = root / "prepared"
-            marker.unlink(missing_ok=True)
-            env = {**os.environ, "REQUESTED_IMAGES": services}
-            result = subprocess.run(["bash", "-c", str(step["run"])], cwd=root,
-                                    env=env, text=True, capture_output=True)
-            assert result.returncode == 0, result.stderr
-            assert marker.exists() == expected, services
+        marker = root / "prepared"
+        result = subprocess.run(["bash", "-c", str(step["run"])], cwd=root,
+                                env={**os.environ, "REQUESTED_IMAGES": "admin-console"},
+                                text=True, capture_output=True)
+        assert result.returncode == 0, result.stderr
+        assert marker.exists(), "publisher setup must run even when the service hint omits Fruit"
         (root / "fail-prepare").touch()
         failed = subprocess.run(["bash", "-c", str(step["run"])], cwd=root,
-                                env={**os.environ, "REQUESTED_IMAGES": ""}, capture_output=True)
+                                env={**os.environ, "REQUESTED_IMAGES": "admin-console"}, capture_output=True)
         assert failed.returncode != 0, "publisher preparation failure must stop deployment"
 
 
@@ -162,6 +158,10 @@ def release_outcome_workflow_proof(workflow: dict[str, object]) -> None:
     postsubmit_run = str(postsubmit.get("run", ""))
     for fragment in (
         "IncompleteRead",
+        'tee "$log"',
+        "PIPESTATUS[0]",
+        "timed out waiting for",
+        "等待 Postsubmit validate 完成后重新运行发布工作流",
         "重新运行发布工作流（HTTP 读取已有自动重试）",
         "修复报告的校验问题后重新运行发布工作流",
         "未上线",
@@ -206,6 +206,37 @@ def release_outcome_workflow_proof(workflow: dict[str, object]) -> None:
         "&& steps.release.outputs.release_acceptance_hold != 'true'"
     )
     assert "exit 1" in str(failure_step.get("run", ""))
+
+
+def release_source_plan_proof(workflow: dict[str, object]) -> None:
+    validate_steps = steps_for(workflow, "validate")
+    names = [str(step.get("name", "")) for step in validate_steps]
+    select_index = names.index("Select release source SHA")
+    fetch_index = names.index("Fetch selected Vecta source and main history")
+    evidence_index = names.index("Require selected source on main with green Postsubmit evidence")
+    plan_index = names.index("Print diff-derived service plan")
+    assert select_index < fetch_index < evidence_index < plan_index
+
+    plan = validate_steps[plan_index]
+    assert plan.get("if") == "inputs.scoped_manifest == ''"
+    plan_run = str(plan.get("run", ""))
+    for fragment in (
+        "deployments?environment=production",
+        "statuses?per_page=1",
+        "scripts/release/changed-images.mjs",
+        "requested=${requested_services:-none} derived=${derived_services:-none}; using derived plan",
+        "mypc-release: derived service plan:",
+    ):
+        assert fragment in plan_run, fragment
+
+    jobs = workflow["jobs"]
+    assert isinstance(jobs, dict)
+    validate = jobs["validate"]
+    build = jobs["build"]
+    assert isinstance(validate, dict) and isinstance(build, dict)
+    assert validate.get("outputs", {}).get("source_sha") == "${{ steps.source.outputs.sha }}"
+    assert build.get("with", {}).get("source_sha") == "${{ needs.validate.outputs.source_sha }}"
+    assert build.get("with", {}).get("image_names") == ""
 
 
 class ReleaseAcceptanceOutcomeTests(unittest.TestCase):
@@ -341,6 +372,7 @@ def main() -> None:
     build = parse_workflow_yaml(BUILD)
     publisher_preflight_proof(release)
     release_outcome_workflow_proof(release)
+    release_source_plan_proof(release)
     if not release_acceptance_outcome_tests():
         raise SystemExit(1)
 
@@ -353,11 +385,15 @@ def main() -> None:
     require("default: false")
     require("runs-on: [self-hosted, mypc, prod-build]")
     require("environment: production")
-    require("source_sha must be a full lowercase 40-character SHA")
+    require("source_sha must be a full lowercase 40-character SHA for hotfix or scoped release")
     require("scripts/verify-vecta-postsubmit.py")
     require("--branch main")
+    require("gh api repos/ZenoWangzy/vecta/commits/main --jq .sha")
+    require("selecting latest Vecta main SHA")
+    require("source_sha: ${{ steps.source.outputs.sha }}")
+    require("source_sha: ${{ needs.validate.outputs.source_sha }}")
     require("uses: ./.github/workflows/build-mypc-images.yml")
-    require("image_names: ${{ inputs.services }}")
+    require('image_names: ""')
     require("MYPC_NEXUS_ADMIN_PASSWORD: ${{ secrets.MYPC_NEXUS_ADMIN_PASSWORD }}")
     require("VECTA_READ_TOKEN: ${{ secrets.VECTA_READ_TOKEN }}")
     require("DEPLOY_HOST: root@127.0.0.1")

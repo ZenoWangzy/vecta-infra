@@ -55,20 +55,28 @@ class EvidenceError(RuntimeError):
     """The requested release evidence is missing or cannot be verified."""
 
 
+class EvidencePending(EvidenceError):
+    """The evidence job has not produced a completed verdict yet."""
+
+
+class EvidenceTimeout(EvidenceError):
+    """Evidence stayed pending until the configured deadline."""
+
+
 class EvidenceResult(NamedTuple):
     run_id: int
     job_id: int
     sha: str  # the commit that actually carries the Postsubmit evidence
 
 
-def find_evidence(
+def find_evidence_verdict(
     runs: list[dict[str, Any]],
     jobs_for_run: Callable[[int], list[dict[str, Any]]],
     *,
     sha: str,
     branch: str,
-) -> tuple[int, int] | None:
-    """Return the newest exact Postsubmit verdict's run/job pair if it passed.
+) -> tuple[int, int, str] | None:
+    """Return the newest completed exact Postsubmit job verdict, if any.
 
     A main push/dispatch run or an exact-SHA train/* dispatch (vecta's merge
     train validates the batch SHA before main fast-forwards to it) counts. The
@@ -107,9 +115,23 @@ def find_evidence(
                 or job.get("conclusion") in {"skipped", "cancelled"}
             ):
                 continue
-            if job.get("conclusion") == "success" and isinstance(job.get("id"), int):
-                return run_id, job["id"]
-            return None
+            conclusion = job.get("conclusion")
+            if isinstance(job.get("id"), int) and isinstance(conclusion, str) and conclusion:
+                return run_id, job["id"], conclusion
+    return None
+
+
+def find_evidence(
+    runs: list[dict[str, Any]],
+    jobs_for_run: Callable[[int], list[dict[str, Any]]],
+    *,
+    sha: str,
+    branch: str,
+) -> tuple[int, int] | None:
+    """Return the newest exact Postsubmit run/job pair if it passed."""
+    verdict = find_evidence_verdict(runs, jobs_for_run, sha=sha, branch=branch)
+    if verdict is not None and verdict[2] == "success":
+        return verdict[0], verdict[1]
     return None
 
 
@@ -339,13 +361,20 @@ def verify(
             raise EvidenceError("GitHub evidence API omitted jobs")
         return jobs
 
-    exact = find_evidence(runs_for(sha), jobs_for_run, sha=sha, branch=branch)
-    if exact is not None:
-        return EvidenceResult(exact[0], exact[1], sha)
+    exact_verdict = find_evidence_verdict(
+        runs_for(sha), jobs_for_run, sha=sha, branch=branch
+    )
+    if exact_verdict is not None:
+        run_id, job_id, conclusion = exact_verdict
+        if conclusion == "success":
+            return EvidenceResult(run_id, job_id, sha)
+        raise EvidenceError(
+            f"exact-SHA {POSTSUBMIT_JOB_NAME!r} job concluded {conclusion!r}"
+        )
 
     if vecta_root is None:
-        raise EvidenceError(
-            f"no successful exact-SHA {POSTSUBMIT_JOB_NAME!r} job exists"
+        raise EvidencePending(
+            f"successful exact-SHA {POSTSUBMIT_JOB_NAME!r} job for SHA {sha}"
         )
 
     ancestors_payload = client.get_json_list(
@@ -367,9 +396,9 @@ def verify(
         ),
     )
     if selected is None:
-        raise EvidenceError(
-            f"no successful exact-SHA {POSTSUBMIT_JOB_NAME!r} job exists "
-            f"(checked {sha} and {len(ancestor_shas)} ancestor commits)"
+        raise EvidencePending(
+            f"successful exact-SHA {POSTSUBMIT_JOB_NAME!r} job for SHA {sha} "
+            f"(checked {len(ancestor_shas)} ancestors)"
         )
     ancestor_sha, run_id, job_id = selected
 
@@ -403,9 +432,10 @@ def verify(
     prefixes, recipe_paths = load_prefix_table(vecta_root)
     offending = diff_affects_image(paths, prefixes, recipe_paths)
     if offending:
-        raise EvidenceError(
+        raise EvidencePending(
             f"ancestor {ancestor_sha} has postsubmit evidence but "
-            f"{sha} changes image-affecting path(s) not covered by it: "
+            f"the exact-SHA {POSTSUBMIT_JOB_NAME!r} job for {sha} is still missing; "
+            "image-affecting path(s) are not covered by ancestor evidence: "
             + ", ".join(offending[:10])
             + (" ..." if len(offending) > 10 else "")
         )
@@ -413,11 +443,34 @@ def verify(
     return EvidenceResult(run_id, job_id, ancestor_sha)
 
 
+def verify_with_wait(*, wait_seconds: int, poll_seconds: int, **kwargs: Any) -> EvidenceResult:
+    if wait_seconds < 0 or poll_seconds <= 0:
+        raise EvidenceError("wait_seconds must be non-negative and poll_seconds must be positive")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            return verify(**kwargs)
+        except EvidencePending as error:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise EvidenceTimeout(f"timed out waiting for {error}") from error
+            delay = min(poll_seconds, remaining)
+            print(
+                f"waiting for {error}; checking again in {delay:g}s "
+                f"(timeout in {remaining:.0f}s)",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--branch", required=True)
+    parser.add_argument("--wait-seconds", type=int, default=600)
+    parser.add_argument("--poll-seconds", type=int, default=15)
     parser.add_argument(
         "--vecta-checkout",
         default=None,
@@ -433,14 +486,19 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
-        result = verify(
+        result = verify_with_wait(
             repo=args.repo,
             sha=args.sha,
             branch=args.branch,
             token=os.environ.get("VECTA_READ_TOKEN", ""),
             api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
             vecta_root=Path(args.vecta_checkout) if args.vecta_checkout else None,
+            wait_seconds=getattr(args, "wait_seconds", 600),
+            poll_seconds=getattr(args, "poll_seconds", 15),
         )
+    except EvidenceTimeout as error:
+        print(f"postsubmit evidence wait timed out: {error}", file=sys.stderr)
+        return 1
     except EvidenceError as error:
         print(f"postsubmit evidence rejected: {error}", file=sys.stderr)
         return 1
