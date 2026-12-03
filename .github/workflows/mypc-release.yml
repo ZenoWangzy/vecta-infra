@@ -5,8 +5,9 @@ name: Release Vecta on mypc
     inputs:
       source_sha:
         type: string
-        required: true
-        description: Full 40-character Vecta main SHA to release
+        required: false
+        default: ""
+        description: Optional release candidate; leave empty to select the newest green main SHA. Required for hotfix or scoped release
       mode:
         type: choice
         required: true
@@ -19,7 +20,7 @@ name: Release Vecta on mypc
         type: string
         required: false
         default: ""
-        description: Optional comma-separated production images to build and deploy
+        description: Optional service hint; the diff-derived service plan controls deployment
       scoped_manifest:
         type: string
         required: false
@@ -46,9 +47,12 @@ jobs:
       github.ref == 'refs/heads/main'
     runs-on: [self-hosted, mypc, prod-build]
     environment: production
-    # Documented worst case: infra checkout 18 min (bootstrap 4.5 + route probes and fetch 13) + VectA fetch 30 min = 48 min.
-    # 60 leaves 12 min for postsubmit (no documented bound, up to 100 ancestor lookups) and the quick checks.
-    timeout-minutes: 60
+    outputs:
+      source_sha: ${{ steps.postsubmit.outputs.sha }}
+      services: ${{ steps.plan.outputs.services }}
+      image_names: ${{ steps.plan.outputs.image_names }}
+      build_full_image_set: ${{ steps.plan.outputs.build_full_image_set }}
+    timeout-minutes: 240
     steps:
       - name: Checkout infra contract
         timeout-minutes: 18
@@ -73,56 +77,144 @@ jobs:
 
       - name: Validate workflow inputs
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
           RELEASE_MODE: ${{ inputs.mode }}
+          SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
         run: |
           set -euo pipefail
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-            echo 'source_sha must be a full lowercase 40-character SHA' >&2
-            exit 64
-          }
           [[ "$RELEASE_MODE" == release || "$RELEASE_MODE" == hotfix ]] || {
             echo 'mode must be release or hotfix' >&2
             exit 64
           }
+          if [[ -n "$REQUESTED_SOURCE_SHA" || "$RELEASE_MODE" == hotfix || -n "$SCOPED_MANIFEST" ]]; then
+            [[ "$REQUESTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+              echo 'source_sha must be a full lowercase 40-character SHA when supplied; required for hotfix or scoped release' >&2
+              exit 64
+            }
+          fi
+
+      - name: Select release source SHA
+        id: source
+        env:
+          REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE_MODE: ${{ inputs.mode }}
+          SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
+          GH_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_SOURCE_SHA" ]]; then
+            source_sha="$REQUESTED_SOURCE_SHA"
+          else
+            source_sha="$(gh api repos/ZenoWangzy/vecta/commits/main --jq .sha)"
+            [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || {
+              echo 'could not resolve the latest Vecta main SHA' >&2
+              exit 75
+            }
+          fi
+          printf 'sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
+          echo "selected Vecta source SHA: $source_sha"
+
+      - name: Resolve latest successful production Deployment SHA
+        if: inputs.scoped_manifest == ''
+        id: live
+        env:
+          GH_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          deployments="$(gh api 'repos/ZenoWangzy/vecta/deployments?environment=production&per_page=100' --jq '.[] | [.id, .sha] | @tsv')"
+          live_sha=""
+          while IFS=$'\t' read -r deployment_id sha; do
+            [[ -n "$deployment_id" ]] || continue
+            [[ "$deployment_id" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || {
+              echo 'production Deployment list contains an invalid id or SHA' >&2
+              exit 75
+            }
+            status="$(gh api "repos/ZenoWangzy/vecta/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+            if [[ "$status" == success ]]; then
+              live_sha="$sha"
+              break
+            fi
+          done <<< "$deployments"
+          [[ "$live_sha" =~ ^[0-9a-f]{40}$ ]] || {
+            echo 'no successful production Deployment SHA is available' >&2
+            exit 75
+          }
+          printf 'sha=%s\n' "$live_sha" >> "$GITHUB_OUTPUT"
 
       - name: Fetch selected Vecta source and main history
         timeout-minutes: 30
         run: bash scripts/fetch-vecta-source.sh --with-main-history
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
           SOURCE_BRANCH: main
           VECTA_READ_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
 
-      - name: Require selected source on main with green Postsubmit evidence
+      - name: Select newest green Postsubmit SHA and validate source
         id: postsubmit
+        timeout-minutes: 160
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/postsubmit-evidence.log"
+          : > "$log"
           rc=0
-          python3 scripts/verify-vecta-postsubmit.py \
-            --repo ZenoWangzy/vecta --sha "$SOURCE_SHA" --branch main \
-            --vecta-checkout vecta > "$log" 2>&1 || rc=$?
-          cat "$log"
-          if [[ "$rc" -ne 0 ]]; then
-            reason="$(grep -E 'IncompleteRead|TimeoutError|HTTPError|URLError|failed|error' "$log" | tail -n 1 | tr '\r\n' '  ' | sed -E 's/[[:space:]]+/ /g; s/^ | $//g' | cut -c1-240 || true)"
-            [[ -n "$reason" ]] || reason="Postsubmit evidence check failed (exit=$rc)"
-            action='修复报告的校验问题后重新运行发布工作流'
-            if [[ "$reason" == *IncompleteRead* || "$reason" == *TimeoutError* || "$reason" == *URLError* ]]; then
-              action='重新运行发布工作流（HTTP 读取已有自动重试）'
+          selected_sha="$SOURCE_SHA"
+          if [[ "$SELECT_FROM_MAIN" == true ]]; then
+            [[ "$LIVE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+              echo 'the latest successful production Deployment SHA is invalid' >&2
+              exit 75
+            }
+            git -C vecta merge-base --is-ancestor "$LIVE_SHA" "$SOURCE_SHA" || {
+              echo "live SHA $LIVE_SHA is not an ancestor of selected main head $SOURCE_SHA" >&2
+              exit 75
+            }
+            mapfile -t main_candidates < <(git -C vecta rev-list --first-parent --max-count=30 "$SOURCE_SHA")
+            eligible_candidates=()
+            for candidate_sha in "${main_candidates[@]}"; do
+              if git -C vecta merge-base --is-ancestor "$LIVE_SHA" "$candidate_sha"; then
+                eligible_candidates+=("$candidate_sha")
+              fi
+            done
+            candidate_shas="$(printf '%s\n' "${eligible_candidates[@]}")"
+            set +e
+            python3 scripts/verify-vecta-postsubmit.py \
+              --repo ZenoWangzy/vecta --branch main \
+              --candidate-shas "$candidate_shas" --live-sha "$LIVE_SHA" \
+              --vecta-checkout vecta --wait-seconds 600 --poll-seconds 15 2>&1 | tee "$log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            if [[ "$rc" -eq 0 ]]; then
+              selected_sha="$(sed -n 's/^selected Vecta release source SHA: //p' "$log" | tail -n 1)"
             fi
-            printf '未上线\n后续步骤未完成：Postsubmit 验证失败（%s）；下一步：%s\n' \
-              "$reason" "$action" >> "$GITHUB_STEP_SUMMARY"
+          else
+            set +e
+            python3 scripts/verify-vecta-postsubmit.py \
+              --repo ZenoWangzy/vecta --sha "$SOURCE_SHA" --branch main \
+              --vecta-checkout vecta --wait-seconds 600 --poll-seconds 15 \
+              2>&1 | tee "$log"
+            rc=${PIPESTATUS[0]}
+            set -e
           fi
-          exit "$rc"
+          if [[ "$rc" -ne 0 ]]; then
+            bash scripts/report-postsubmit-failure.sh "$log" "$rc"
+            exit "$rc"
+          fi
+          [[ "$selected_sha" =~ ^[0-9a-f]{40}$ ]] || {
+            echo 'Postsubmit selection did not produce a full lowercase source SHA' >&2
+            exit 75
+          }
+          git -C vecta checkout --detach "$selected_sha"
+          printf 'sha=%s\n' "$selected_sha" >> "$GITHUB_OUTPUT"
+          echo "selected verified Vecta source SHA: $selected_sha"
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          LIVE_SHA: ${{ steps.live.outputs.sha }}
+          SELECT_FROM_MAIN: ${{ inputs.mode == 'release' && inputs.scoped_manifest == '' && inputs.source_sha == '' }}
           VECTA_READ_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
 
       - name: Verify approved backport and exact Postsubmit evidence
         if: inputs.scoped_manifest != ''
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ steps.postsubmit.outputs.sha }}
           RELEASE_SERVICES: ${{ inputs.services }}
           SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
           VECTA_READ_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
@@ -146,14 +238,48 @@ jobs:
           console.log(`Validated source ${process.env.GITHUB_SHA || 'workflow input'} and ${requested.length || 'all'} requested image(s)`);
           NODE
 
+      - name: Print diff-derived service plan
+        if: inputs.scoped_manifest == ''
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
+          SOURCE_SHA: ${{ steps.postsubmit.outputs.sha }}
+          PREVIOUS_SHA: ${{ steps.live.outputs.sha }}
+          RELEASE_MODE: ${{ inputs.mode }}
+          REQUESTED_SERVICES: ${{ inputs.services }}
+          REPO_DIR: ${{ github.workspace }}/vecta
+          AGENT_HOME: /home/github-runner/.vecta-agent/mypc-release
+        run: |
+          set -euo pipefail
+          if ! grep -q -- '--plan-only)' vecta/scripts/release/mypc-release.sh; then
+            echo 'mypc-release: selected controller has no --plan-only; building full image set and using input services' >&2
+            printf 'services=%s\nimage_names=\nbuild_full_image_set=true\n' "$REQUESTED_SERVICES" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          args=(--source-sha "$SOURCE_SHA" --mode "$RELEASE_MODE" --baseline-sha "$PREVIOUS_SHA" --plan-only)
+          if [[ -n "$REQUESTED_SERVICES" ]]; then args+=(--services "$REQUESTED_SERVICES"); fi
+          plan_output="$(bash vecta/scripts/release/mypc-release.sh "${args[@]}")"
+          grep -q '^services=' <<< "$plan_output" || {
+            echo 'VectA controller did not return its derived service plan' >&2
+            exit 75
+          }
+          derived_services="$(sed -n 's/^services=//p' <<< "$plan_output" | tail -n 1)"
+          printf 'services=%s\n' "$derived_services" >> "$GITHUB_OUTPUT"
+          printf 'image_names=%s\n' "$derived_services" >> "$GITHUB_OUTPUT"
+          printf 'mypc-release: build and deploy services=%s\n' "${derived_services:-none}"
+
   build:
-    if: ${{ inputs.dry_run != true }}
+    if: >-
+      inputs.dry_run != true &&
+      (inputs.scoped_manifest != '' && inputs.services != '' ||
+       inputs.scoped_manifest == '' &&
+       (needs.validate.outputs.services != '' || needs.validate.outputs.build_full_image_set == 'true'))
     needs: validate
     uses: ./.github/workflows/build-mypc-images.yml
     with:
-      source_sha: ${{ inputs.source_sha }}
+      source_sha: ${{ needs.validate.outputs.source_sha }}
       source_branch: main
-      image_names: ${{ inputs.services }}
+      image_names: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.image_names }}
     secrets:
       MYPC_NEXUS_ADMIN_PASSWORD: ${{ secrets.MYPC_NEXUS_ADMIN_PASSWORD }}
       VECTA_READ_TOKEN: ${{ secrets.VECTA_READ_TOKEN }}
@@ -213,20 +339,13 @@ jobs:
       - name: Fetch selected Vecta source and main history
         run: bash scripts/fetch-vecta-source.sh --with-main-history
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           SOURCE_BRANCH: main
           VECTA_READ_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
 
       - name: Prepare unscoped Fruit workbench publisher
         if: inputs.scoped_manifest == ''
-        env:
-          REQUESTED_IMAGES: ${{ inputs.services }}
-        run: |
-          set -euo pipefail
-          services="${REQUESTED_IMAGES//[[:space:]]/}"
-          if [[ -z "$services" || ",$services," == *,fruit-industry-pack,* ]]; then
-            bash scripts/prepare-scoped-fruit-publisher.sh "$PWD/vecta"
-          fi
+        run: bash scripts/prepare-scoped-fruit-publisher.sh "$PWD/vecta"
 
       - name: Read the selected Vecta engine pin
         id: engine-pin
@@ -247,7 +366,7 @@ jobs:
       - name: Build the pinned Vecta engine pack
         env:
           PINNED_ENGINE_SHA: ${{ steps.engine-pin.outputs.sha }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
         run: |
           set -euo pipefail
           engine_sha="$PINNED_ENGINE_SHA"
@@ -287,9 +406,9 @@ jobs:
         env:
           GH_TOKEN: ${{ inputs.dry_run && secrets.VECTA_PRODUCTION_READ_TOKEN || secrets.VECTA_PRODUCTION_RELEASE_TOKEN }}
           RELEASE_BUILD_ALREADY_COMPLETED: ${{ inputs.dry_run != true && '1' || '0' }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           RELEASE_MODE: ${{ inputs.mode }}
-          RELEASE_SERVICES: ${{ inputs.services }}
+          RELEASE_SERVICES: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}
           SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
           DRY_RUN: ${{ inputs.dry_run }}
           DEPLOY_HOST: root@127.0.0.1
