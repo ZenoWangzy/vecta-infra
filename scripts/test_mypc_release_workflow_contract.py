@@ -443,7 +443,7 @@ def production_network_gate_contract(workflow: dict[str, object]) -> None:
     names = [str(step.get("name", "")) for step in validate]
     fetch_name = "Fetch selected Vecta source and main history"
     network_name = "Require production network before image build"
-    postsubmit_name = "Require selected source on main with green Postsubmit evidence"
+    postsubmit_name = "Select newest green Postsubmit SHA and validate source"
     assert names.index(fetch_name) < names.index(network_name) < names.index(postsubmit_name)
     network_step = next(step for step in validate if step.get("name") == network_name)
     run = str(network_step.get("run", ""))
