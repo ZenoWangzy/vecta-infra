@@ -231,7 +231,7 @@ def release_source_plan_proof(workflow: dict[str, object]) -> None:
     assert candidate.get("timeout-minutes") == 160
     candidate_run = str(candidate.get("run", ""))
     for fragment in (
-        "git rev-list --first-parent --max-count=30",
+        "git -C vecta rev-list --first-parent --max-count=30",
         "git -C vecta merge-base --is-ancestor",
         "--candidate-shas",
         "--live-sha",
