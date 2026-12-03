@@ -9,7 +9,7 @@
 # the zenoforge and vecta-infra URLs to hand-fed local mirrors that lack new pins ("not our ref", run 44660078292).
 # The warm-cache fetch is a local path and keeps the normal config.
 # This file is downloaded alone to bootstrap the infra checkout, so it must not source sibling scripts.
-# Worst case 13 min: 2 x 15 s probes + 3 x 4 min attempts + 10 s and 20 s backoff. RESILIENT_FETCH_BACKOFF scales the backoff (tests set 0).
+# Worst case 14 min: 2 x 15 s probes + 3 x 4 min attempts + 20 s and 40 s backoff. RESILIENT_FETCH_BACKOFF scales the backoff (tests set 0).
 # The token is read by the askpass helper only; it is never echoed or put in argv.
 
 set -euo pipefail
@@ -28,6 +28,17 @@ if [ "$select_route_only" = false ]; then
 fi
 : "${FETCH_TOKEN:?FETCH_TOKEN is required}"
 command -v timeout >/dev/null || { echo "timeout is required" >&2; exit 1; }
+
+function resilient_fetch_delay() {
+  local attempt="$1" scale="${RESILIENT_FETCH_BACKOFF:-10}" base
+  base=$((10 << (attempt - 1)))
+  base=$((base * scale / 10))
+  sleep "$((base + (RANDOM * (base + 1) / 32768)))"
+}
+
+function is_deterministic_fetch_error() {
+  grep -Eiq 'Authentication failed|HTTP Basic: Access denied|could not read Username|terminal prompts disabled|unauthorized|HTTP 401|HTTP 403|Repository not found|not our ref|could not find remote ref|does not appear to be a git repository' <<<"$1"
+}
 
 askpass="$(mktemp)"
 trap 'rm -f "$askpass"' EXIT
@@ -76,18 +87,26 @@ else
   [ -z "$warm_cache" ] || echo "warm source cache unusable for $sha; fetching from $repo_url" >&2
   select_route
   for attempt in 1 2 3; do
-    if GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    fetch_output=''
+    fetch_status=0
+    fetch_output="$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
       GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=60 \
       GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
-      timeout 4m git "${egress_args[@]}" -C "$dir" fetch -q --depth=1 origin "$sha"; then
+      timeout 4m git "${egress_args[@]}" -C "$dir" fetch -q --depth=1 origin "$sha" 2>&1)" || fetch_status=$?
+    if [ "$fetch_status" -eq 0 ]; then
       fetched=true
       break
     fi
+    printf '%s\n' "$fetch_output" >&2
     echo "fetch attempt $attempt failed: $repo_url $sha" >&2
-    [ "$attempt" -eq 3 ] || sleep $((attempt * ${RESILIENT_FETCH_BACKOFF:-10}))
+    if is_deterministic_fetch_error "$fetch_output"; then
+      echo 'fetch error is deterministic; not retrying' >&2
+      break
+    fi
+    [ "$attempt" -eq 3 ] || resilient_fetch_delay "$attempt"
   done
 fi
-[ "$fetched" = true ] || { echo "fetch $repo_url $sha failed after 3 attempts" >&2; exit 1; }
+[ "$fetched" = true ] || { echo "fetch $repo_url $sha failed after $attempt attempt(s) (max 3)" >&2; exit 1; }
 git -C "$dir" checkout -q --detach --force "$sha"
 test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
 [ -z "$(git -C "$dir" status --porcelain --untracked-files=all)" ]

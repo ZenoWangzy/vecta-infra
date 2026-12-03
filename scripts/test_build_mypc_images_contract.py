@@ -17,6 +17,7 @@ WORKFLOW_PATH = ROOT / ".github/workflows/build-mypc-images.yml"
 FETCH_SCRIPT_PATH = ROOT / "scripts/fetch-vecta-source.sh"
 FETCH_SCRIPT = FETCH_SCRIPT_PATH.read_text()
 HISTORY_HELPER_PATH = ROOT / "scripts/vecta-main-history.sh"
+RETRY_NETWORK_HELPER_PATH = ROOT / "scripts/retry-network.sh"
 BUILDX_DEFAULTS_PATH = ROOT / "roles/infra-bootstrap/defaults/main.yml"
 BUILDX_TASKS_PATH = ROOT / "roles/infra-bootstrap/tasks/buildx.yml"
 INFRA_BOOTSTRAP_MAIN_PATH = ROOT / "roles/infra-bootstrap/tasks/main.yml"
@@ -344,7 +345,10 @@ def assert_static_contract(workflow: str) -> None:
         "command -v timeout >/dev/null",
         "GIT_HTTP_LOW_SPEED_LIMIT=0",
         "LC_ALL=C",
-        'fetch_with_auth --depth=1 "$source" "$SOURCE_SHA"',
+        'local attempt_timeout="$1"',
+        'timeout "$attempt_timeout" git "${egress_args[@]}" -C "$target" fetch "$@"',
+        'fetch_with_auth 2m --depth=1 "$source" "$SOURCE_SHA"',
+        'fetch_with_auth 30m --no-tags',
         'remote="https://github.com/ZenoWangzy/vecta.git"',
         'git -C "$target" switch --detach "$SOURCE_SHA"',
         'checkout_sha="$(git -C "$target" rev-parse HEAD)"',
@@ -359,9 +363,11 @@ def assert_static_contract(workflow: str) -> None:
     )
     for literal in fetch_contract:
         assert literal in FETCH_SCRIPT, literal
-    assert "for attempt in 1 2 3; do" in FETCH_SCRIPT
-    assert 'if [ "$attempt" -eq 3 ]; then' in FETCH_SCRIPT
-    assert 'echo "VectA clone failed after 3 attempts" >&2' in FETCH_SCRIPT
+    assert 'source "$SCRIPT_DIR/retry-network.sh"' in FETCH_SCRIPT
+    assert "network_retry_command 'VectA ancestry download' curl -fsSL" in FETCH_SCRIPT
+    assert "network_retry_command 'VectA exact-SHA fetch' fetch_with_auth" in FETCH_SCRIPT
+    assert "network_retry_command 'VectA main-history fetch' fetch_with_auth" in FETCH_SCRIPT
+    assert "VectA clone failed after bounded network retries" in FETCH_SCRIPT
     assert "proxy =" not in FETCH_SCRIPT
     assert "HTTPS_PROXY" not in FETCH_SCRIPT
     assert "https_proxy" not in FETCH_SCRIPT
@@ -375,8 +381,8 @@ def assert_static_contract(workflow: str) -> None:
         r"\becho\b[^\n]*\$(?:VECTA_READ_TOKEN|\{VECTA_READ_TOKEN[^}]*\})",
         FETCH_SCRIPT,
     )
-    assert FETCH_SCRIPT.count('fetch_with_auth --depth=1') == 1
-    assert 'fetch_with_auth --no-tags' in FETCH_SCRIPT
+    assert FETCH_SCRIPT.count('fetch_with_auth 2m --depth=1') == 2
+    assert 'fetch_with_auth 30m --no-tags' in FETCH_SCRIPT
     assert '--filter=blob:none' not in FETCH_SCRIPT
     assert '+refs/heads/main:refs/remotes/origin/main' in FETCH_SCRIPT
     assert FETCH_SCRIPT.count("https://github.com/ZenoWangzy/vecta.git") == 1
@@ -826,11 +832,12 @@ esac
             ('wrong-merge-base', selected, 'ahead', tip, None, '', 'ancestor of the current VectA main', False),
             ('unknown-proof', selected, 'unknown', selected, None, '', 'main ancestry', False),
             ('explicit-subset', selected, 'ahead', selected, None, ' vecta-web , vecta-web ', None, False),
-            ('unfetchable-source', 'f' * 40, 'ahead', 'f' * 40, None, '', 'VectA clone failed after 3 attempts', False),
+            ('unfetchable-source', 'f' * 40, 'ahead', 'f' * 40, None, '', 'VectA clone failed after bounded network retries', False),
         ):
             workspace = root / label
             workspace.mkdir()
             shutil.copyfile(HISTORY_HELPER_PATH, workspace / "vecta-main-history.sh")
+            shutil.copyfile(RETRY_NETWORK_HELPER_PATH, workspace / "retry-network.sh")
             adapted = script.replace('https://github.com/ZenoWangzy/vecta.git', f'file://{source}')
             adapted = adapted.replace('/home/github-runner/.cache/vecta-main.git', str(selected_cache or root / 'absent-cache'))
             # Capture the SHA exposed to the following build step.
@@ -839,6 +846,7 @@ esac
             result = subprocess.run(['bash', '-c', adapted, 'fetch-vecta-source.sh', *script_args], cwd=workspace, env={
                 **environment, 'PATH': f'{fake_bin}:{environment["PATH"]}',
                 'VECTA_READ_TOKEN': 'fixture', 'SOURCE_BRANCH': 'main', 'SOURCE_SHA': requested,
+                'VECTA_NETWORK_RETRY_BASE_SECONDS': '0',
                 'VECTA_CACHE_WAIT_SECONDS': '0',
                 'PRODUCTION_IMAGE_NAMES': names,
                 'FAKE_BRANCH_JSON': json.dumps({'object': {'sha': tip}}),
@@ -930,14 +938,16 @@ if args[0] == 'copy':
 elif args[0] == 'inspect':
     # The Nexus group resolves the same hosted image after the real helper copy.
     target = args[-1].replace('127.0.0.1:8083/', '127.0.0.1:8082/')
-    if target not in state: raise SystemExit(1)
+    if target not in state:
+        print('manifest unknown', file=sys.stderr)
+        raise SystemExit(1)
     print(state[target])
 else:
     raise SystemExit(89)
 ''')
             # Execute both real helpers. The only fakes are external registry
             # tools; a skipped sync cannot manufacture a successful digest.
-            for helper in ('sync-mypc-nexus-images.sh', 'verify-nexus-image-digest.sh'):
+            for helper in ('retry-network.sh', 'sync-mypc-nexus-images.sh', 'verify-nexus-image-digest.sh'):
                 target = root / 'scripts' / helper
                 shutil.copyfile(ROOT / 'scripts' / helper, target)
                 target.chmod(0o755)
@@ -947,6 +957,7 @@ else:
                 'NEXUS_ADMIN_PASSWORD': 'fixture', 'FAKE_LOG': str(log),
                 'FAKE_REGISTRY': str(root / 'registry'),
                 'NEXUS_DOCKER_REGISTRY': '127.0.0.1:8082', 'DOCKER_BASE_IMAGE_SOURCE_REGISTRY': '127.0.0.1:8083',
+                'VECTA_NETWORK_RETRY_BASE_SECONDS': '0',
             }, text=True, capture_output=True, check=False, timeout=15)
             assert (result.returncode == 0) == allowed, result.stderr
             if allowed and selected == 'employee-runtime':
