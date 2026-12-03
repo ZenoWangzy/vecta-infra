@@ -80,6 +80,19 @@ class EvidenceResult(NamedTuple):
     sha: str  # the commit that actually carries the Postsubmit evidence
 
 
+def _is_evidence_run(run: dict[str, Any], *, sha: str, branch: str) -> bool:
+    head_branch = str(run.get("head_branch") or "")
+    event = run.get("event")
+    return (
+        run.get("head_sha") == sha
+        and run.get("path") == POSTSUBMIT_WORKFLOW_PATH
+        and (
+            (head_branch == branch and event in {"push", "workflow_dispatch"})
+            or (head_branch.startswith("train/") and event == "workflow_dispatch")
+        )
+    )
+
+
 def find_evidence_verdict(
     runs: list[dict[str, Any]],
     jobs_for_run: Callable[[int], list[dict[str, Any]]],
@@ -96,20 +109,11 @@ def find_evidence_verdict(
     non-cancelled Postsubmit job carry no verdict and are passed over.
     """
 
-    def counts(run: dict[str, Any]) -> bool:
-        head_branch = str(run.get("head_branch") or "")
-        event = run.get("event")
-        return (head_branch == branch and event in {"push", "workflow_dispatch"}) or (
-            head_branch.startswith("train/") and event == "workflow_dispatch"
-        )
-
     candidates = sorted(
         (
             run
             for run in runs
-            if run.get("head_sha") == sha
-            and counts(run)
-            and run.get("path") == POSTSUBMIT_WORKFLOW_PATH
+            if _is_evidence_run(run, sha=sha, branch=branch)
             and run.get("status") == "completed"
         ),
         key=lambda run: str(run.get("created_at", "")),
@@ -447,7 +451,9 @@ def verify(
             raise EvidenceError("GitHub evidence API omitted jobs")
         return jobs
 
-    exact_runs = runs_for(sha)
+    exact_runs = [
+        run for run in runs_for(sha) if _is_evidence_run(run, sha=sha, branch=branch)
+    ]
     missing_evidence = (
         EvidencePending
         if any(run.get("status") != "completed" for run in exact_runs)
