@@ -615,22 +615,28 @@ class AncestorFallbackVerifyTests(unittest.TestCase):
                 self.assertEqual(now[0], 1)
                 self.assertIn(f"selected Vecta release source SHA: {tip}", output.getvalue())
 
-    def test_completed_candidate_without_verdict_is_skipped_without_waiting(self) -> None:
+    def test_candidate_without_countable_verdict_is_skipped_without_waiting(self) -> None:
         tip = self.SHA_TIP
         base_client = self._fake_client(["packages/demo/src/index.ts"])
-        for event, jobs in (
-            ("push", [job(conclusion="cancelled")]),
-            ("push", [job(conclusion="skipped")]),
-            ("pull_request", [job()]),
-            ("push", []),
+        for candidate, jobs in (
+            (run(run_id=30, sha=tip), [job(conclusion="cancelled")]),
+            (run(run_id=30, sha=tip), [job(conclusion="skipped")]),
+            (run(run_id=30, sha=tip, event="pull_request"), [job()]),
+            (run(run_id=30, sha=tip), []),
+            (run(run_id=30, sha=tip, event="pull_request", status="waiting"), []),
+            (run(run_id=30, sha=tip, event="schedule", status="waiting"), []),
+            (run(run_id=30, sha="f" * 40, status="waiting"), []),
+            (run(run_id=30, sha=tip, branch="develop", status="waiting"), []),
+            (run(run_id=30, sha=tip, branch="train/b3", status="waiting"), []),
+            (run(run_id=30, sha=tip, workflow_path=".github/workflows/other.yml", status="waiting"), []),
         ):
             for fallback in ("exact-only", "no-ancestor", "image-diff"):
                 for live_sha in (self.SHA_ANCESTOR, "3" * 40):
-                    with self.subTest(event=event, jobs=jobs, fallback=fallback, live_sha=live_sha):
-                        class CompletedClient(base_client):
+                    with self.subTest(candidate=candidate, jobs=jobs, fallback=fallback, live_sha=live_sha):
+                        class CandidateClient(base_client):
                             def get_json(self, path, query):
                                 if path.endswith("/runs") and query["head_sha"] == tip:
-                                    return {"workflow_runs": [run(run_id=30, sha=tip, event=event)]}
+                                    return {"workflow_runs": [candidate]}
                                 if path.endswith("/actions/runs/30/jobs"):
                                     return {"jobs": jobs}
                                 return super().get_json(path, query)
@@ -651,7 +657,7 @@ class AncestorFallbackVerifyTests(unittest.TestCase):
                         with (
                             patch.object(MODULE, "parse_args", return_value=args),
                             patch.dict(os.environ, {"VECTA_READ_TOKEN": "fixture"}),
-                            patch.object(MODULE, "GitHubClient", CompletedClient),
+                            patch.object(MODULE, "GitHubClient", CandidateClient),
                             patch.object(MODULE.time, "sleep", side_effect=AssertionError("must not wait")),
                             contextlib.redirect_stdout(output),
                             contextlib.redirect_stderr(io.StringIO()),
