@@ -42,6 +42,9 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 POSTSUBMIT_JOB_NAME = "Postsubmit validate"
 POSTSUBMIT_WORKFLOW_PATH = ".github/workflows/ci.yml"
 IMAGE_CONTRACT_PATH = "scripts/production-image-contract.json"
+API_REQUEST_TIMEOUT_SECONDS = 30
+API_REQUEST_ATTEMPTS = 3
+MAX_RELEASE_CANDIDATES = 30
 # ponytail: one page of ancestor history covers every deadlock actually
 # seen (the tip is one or two non-code commits past real evidence).
 # Paginate further only if a real gap is ever observed deeper than this.
@@ -57,6 +60,10 @@ class EvidenceError(RuntimeError):
 
 class EvidencePending(EvidenceError):
     """The evidence job has not produced a completed verdict yet."""
+
+
+class EvidenceRejected(EvidenceError):
+    """The exact-SHA evidence job completed without success."""
 
 
 class EvidenceTimeout(EvidenceError):
@@ -249,6 +256,80 @@ def select_evidenced_ancestor(
     return None
 
 
+def select_newest_green_sha(
+    candidate_shas: list[str],
+    live_sha: str,
+    evidence_for_sha: Callable[[str], EvidenceResult],
+) -> tuple[str | None, str | None]:
+    """Select the first exact-green SHA newer than live, retaining newest pending SHA."""
+    saw_newer_sha = False
+    pending_sha = None
+    for candidate_sha in candidate_shas:
+        if candidate_sha == live_sha:
+            return (None, pending_sha) if saw_newer_sha else (live_sha, None)
+        saw_newer_sha = True
+        try:
+            evidence_for_sha(candidate_sha)
+        except EvidencePending:
+            if pending_sha is None:
+                pending_sha = candidate_sha
+        except EvidenceRejected:
+            continue
+        else:
+            return candidate_sha, None
+    return (None, pending_sha) if saw_newer_sha else (live_sha, None)
+
+
+def select_newest_green_sha_with_wait(
+    candidate_shas: list[str],
+    live_sha: str,
+    evidence_for_sha: Callable[[str], EvidenceResult],
+    *,
+    wait_seconds: int,
+    poll_seconds: int,
+) -> str:
+    if wait_seconds < 0 or poll_seconds <= 0:
+        raise EvidenceError("wait_seconds must be non-negative and poll_seconds must be positive")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        selected_sha, pending_sha = select_newest_green_sha(
+            candidate_shas, live_sha, evidence_for_sha
+        )
+        if selected_sha is not None:
+            return selected_sha
+        if pending_sha is None:
+            raise EvidenceError(
+                f"no successful exact-SHA {POSTSUBMIT_JOB_NAME!r} job newer than live SHA {live_sha}"
+            )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise EvidenceTimeout(
+                f"timed out waiting for a successful exact-SHA {POSTSUBMIT_JOB_NAME!r} "
+                f"job newer than live SHA {live_sha}; latest pending SHA is {pending_sha}"
+            )
+        delay = min(poll_seconds, remaining)
+        print(
+            f"waiting for {POSTSUBMIT_JOB_NAME} on SHA {pending_sha}; no newer-than-live "
+            f"green SHA is available; checking again in {delay:g}s "
+            f"(timeout in {remaining:.0f}s)",
+            file=sys.stderr,
+            flush=True,
+        )
+        time.sleep(delay)
+        try:
+            evidence_for_sha(pending_sha)
+        except EvidencePending:
+            if time.monotonic() >= deadline:
+                raise EvidenceTimeout(
+                    f"timed out waiting for a successful exact-SHA {POSTSUBMIT_JOB_NAME!r} "
+                    f"job newer than live SHA {live_sha}; latest pending SHA is {pending_sha}"
+                )
+            continue
+        except EvidenceRejected:
+            continue
+        return pending_sha
+
+
 class GitHubClient:
     def __init__(self, *, api_url: str, token: str) -> None:
         self.api_url = api_url.rstrip("/")
@@ -266,9 +347,9 @@ class GitHubClient:
             },
         )
         last_error: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(API_REQUEST_ATTEMPTS):
             try:
-                with urlopen(request, timeout=30) as response:
+                with urlopen(request, timeout=API_REQUEST_TIMEOUT_SECONDS) as response:
                     return json.load(response)
             except HTTPError as error:
                 if not 500 <= error.code < 600:
@@ -281,9 +362,11 @@ class GitHubClient:
                 json.JSONDecodeError,
             ) as error:
                 last_error = error
-            if attempt < 2:
+            if attempt + 1 < API_REQUEST_ATTEMPTS:
                 time.sleep(0.1 * (attempt + 1))
-        raise EvidenceError("GitHub evidence API request failed after 3 attempts") from last_error
+        raise EvidenceError(
+            f"GitHub evidence API request failed after {API_REQUEST_ATTEMPTS} attempts"
+        ) from last_error
 
     def get_json(self, path: str, query: dict[str, str]) -> dict[str, Any]:
         payload = self._request(path, query)
@@ -368,9 +451,10 @@ def verify(
         run_id, job_id, conclusion = exact_verdict
         if conclusion == "success":
             return EvidenceResult(run_id, job_id, sha)
-        raise EvidenceError(
-            f"exact-SHA {POSTSUBMIT_JOB_NAME!r} job concluded {conclusion!r}"
-        )
+        if vecta_root is None:
+            raise EvidenceRejected(
+                f"exact-SHA {POSTSUBMIT_JOB_NAME!r} job concluded {conclusion!r}"
+            )
 
     if vecta_root is None:
         raise EvidencePending(
@@ -467,7 +551,12 @@ def verify_with_wait(*, wait_seconds: int, poll_seconds: int, **kwargs: Any) -> 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--sha", required=True)
+    parser.add_argument("--sha")
+    parser.add_argument(
+        "--candidate-shas",
+        help="newline-separated first-parent candidates for normal release selection",
+    )
+    parser.add_argument("--live-sha")
     parser.add_argument("--branch", required=True)
     parser.add_argument("--wait-seconds", type=int, default=600)
     parser.add_argument("--poll-seconds", type=int, default=15)
@@ -486,12 +575,64 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
+        token = os.environ.get("VECTA_READ_TOKEN", "")
+        api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+        candidate_shas_arg = getattr(args, "candidate_shas", None)
+        if candidate_shas_arg is not None:
+            if getattr(args, "sha", None):
+                raise EvidenceError("--sha cannot be combined with --candidate-shas")
+            live_sha = getattr(args, "live_sha", None)
+            if not isinstance(live_sha, str) or not SHA_RE.fullmatch(live_sha):
+                raise EvidenceError("--live-sha must be a full lowercase Git SHA")
+            candidate_shas = [sha.strip() for sha in candidate_shas_arg.splitlines() if sha.strip()]
+            if len(candidate_shas) > MAX_RELEASE_CANDIDATES:
+                raise EvidenceError(
+                    f"--candidate-shas is limited to {MAX_RELEASE_CANDIDATES} commits"
+                )
+            if any(not SHA_RE.fullmatch(sha) for sha in candidate_shas):
+                raise EvidenceError("--candidate-shas must contain full lowercase Git SHAs")
+
+            evidence_cache: dict[str, EvidenceResult | EvidenceRejected] = {}
+
+            def exact_evidence_for_sha(candidate_sha: str) -> EvidenceResult:
+                cached = evidence_cache.get(candidate_sha)
+                if isinstance(cached, EvidenceRejected):
+                    raise cached
+                if cached is not None:
+                    return cached
+                try:
+                    result = verify(
+                        repo=args.repo,
+                        sha=candidate_sha,
+                        branch=args.branch,
+                        token=token,
+                        api_url=api_url,
+                    )
+                except EvidenceRejected as error:
+                    evidence_cache[candidate_sha] = error
+                    raise
+                evidence_cache[candidate_sha] = result
+                return result
+
+            selected_sha = select_newest_green_sha_with_wait(
+                candidate_shas,
+                live_sha,
+                exact_evidence_for_sha,
+                wait_seconds=getattr(args, "wait_seconds", 600),
+                poll_seconds=getattr(args, "poll_seconds", 15),
+            )
+            print(f"selected Vecta release source SHA: {selected_sha}")
+            return 0
+
+        sha = getattr(args, "sha", None)
+        if not isinstance(sha, str) or not sha:
+            raise EvidenceError("either --sha or --candidate-shas is required")
         result = verify_with_wait(
             repo=args.repo,
-            sha=args.sha,
+            sha=sha,
             branch=args.branch,
-            token=os.environ.get("VECTA_READ_TOKEN", ""),
-            api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+            token=token,
+            api_url=api_url,
             vecta_root=Path(args.vecta_checkout) if args.vecta_checkout else None,
             wait_seconds=getattr(args, "wait_seconds", 600),
             poll_seconds=getattr(args, "poll_seconds", 15),
@@ -502,10 +643,10 @@ def main() -> int:
     except EvidenceError as error:
         print(f"postsubmit evidence rejected: {error}", file=sys.stderr)
         return 1
-    if result.sha != args.sha:
+    if result.sha != sha:
         print(
             f"postsubmit evidence verified via ancestor {result.sha} "
-            f"(no image-affecting changes between it and {args.sha}): "
+            f"(no image-affecting changes between it and {sha}): "
             f"run_id={result.run_id} job_id={result.job_id}"
         )
     else:

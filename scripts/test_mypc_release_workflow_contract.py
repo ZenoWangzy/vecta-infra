@@ -154,21 +154,29 @@ def publisher_preflight_proof(workflow: dict[str, object]) -> None:
 
 def release_outcome_workflow_proof(workflow: dict[str, object]) -> None:
     validate_steps = steps_for(workflow, "validate")
-    postsubmit = next(step for step in validate_steps if step.get("name") == "Require selected source on main with green Postsubmit evidence")
+    postsubmit = next(
+        step for step in validate_steps
+        if step.get("name") == "Select newest green Postsubmit SHA and validate source"
+    )
+    assert postsubmit.get("id") == "postsubmit"
     postsubmit_run = str(postsubmit.get("run", ""))
     for fragment in (
-        "IncompleteRead",
         'tee "$log"',
         "PIPESTATUS[0]",
+        'bash scripts/report-postsubmit-failure.sh "$log" "$rc"',
+        "exit \"$rc\"",
+    ):
+        assert fragment in postsubmit_run, fragment
+    failure_report = (ROOT / "scripts/report-postsubmit-failure.sh").read_text()
+    for fragment in (
+        "IncompleteRead",
         "timed out waiting for",
         "等待 Postsubmit validate 完成后重新运行发布工作流",
         "重新运行发布工作流（HTTP 读取已有自动重试）",
         "修复报告的校验问题后重新运行发布工作流",
-        "未上线",
         "$GITHUB_STEP_SUMMARY",
-        "exit \"$rc\"",
     ):
-        assert fragment in postsubmit_run, fragment
+        assert fragment in failure_report, fragment
 
     deploy_steps = steps_for(workflow, "deploy")
     release = next(step for step in deploy_steps if step.get("name") == "Deploy or print dry-run plan")
@@ -212,20 +220,43 @@ def release_source_plan_proof(workflow: dict[str, object]) -> None:
     validate_steps = steps_for(workflow, "validate")
     names = [str(step.get("name", "")) for step in validate_steps]
     select_index = names.index("Select release source SHA")
+    live_index = names.index("Resolve latest successful production Deployment SHA")
     fetch_index = names.index("Fetch selected Vecta source and main history")
-    evidence_index = names.index("Require selected source on main with green Postsubmit evidence")
+    evidence_index = names.index("Select newest green Postsubmit SHA and validate source")
     plan_index = names.index("Print diff-derived service plan")
-    assert select_index < fetch_index < evidence_index < plan_index
+    assert select_index < live_index < fetch_index < evidence_index < plan_index
+
+    candidate = validate_steps[evidence_index]
+    assert candidate.get("id") == "postsubmit"
+    assert candidate.get("timeout-minutes") == 160
+    candidate_run = str(candidate.get("run", ""))
+    for fragment in (
+        "git rev-list --first-parent --max-count=30",
+        "git -C vecta merge-base --is-ancestor",
+        "--candidate-shas",
+        "--live-sha",
+        "--wait-seconds 600 --poll-seconds 15",
+        "bash scripts/report-postsubmit-failure.sh \"$log\" \"$rc\"",
+        "git -C vecta checkout --detach \"$selected_sha\"",
+        "printf 'sha=%s\\n' \"$selected_sha\" >> \"$GITHUB_OUTPUT\"",
+    ):
+        assert fragment in candidate_run, fragment
+
+    live = validate_steps[live_index]
+    live_run = str(live.get("run", ""))
+    assert "deployments?environment=production" in live_run
+    assert "statuses?per_page=1" in live_run
+    assert "printf 'sha=%s\\n' \"$live_sha\" >> \"$GITHUB_OUTPUT\"" in live_run
 
     plan = validate_steps[plan_index]
     assert plan.get("if") == "inputs.scoped_manifest == ''"
+    assert plan.get("id") == "plan"
     plan_run = str(plan.get("run", ""))
     for fragment in (
-        "deployments?environment=production",
-        "statuses?per_page=1",
-        "scripts/release/changed-images.mjs",
-        "requested=${requested_services:-none} derived=${derived_services:-none}; using derived plan",
-        "mypc-release: derived service plan:",
+        "--baseline-sha \"$PREVIOUS_SHA\" --plan-only",
+        "bash vecta/scripts/release/mypc-release.sh",
+        "grep -q '^services='",
+        "printf 'services=%s\\n' \"$derived_services\" >> \"$GITHUB_OUTPUT\"",
     ):
         assert fragment in plan_run, fragment
 
@@ -234,9 +265,21 @@ def release_source_plan_proof(workflow: dict[str, object]) -> None:
     validate = jobs["validate"]
     build = jobs["build"]
     assert isinstance(validate, dict) and isinstance(build, dict)
-    assert validate.get("outputs", {}).get("source_sha") == "${{ steps.source.outputs.sha }}"
+    assert validate.get("outputs", {}).get("source_sha") == "${{ steps.postsubmit.outputs.sha }}"
+    assert validate.get("outputs", {}).get("services") == "${{ steps.plan.outputs.services }}"
     assert build.get("with", {}).get("source_sha") == "${{ needs.validate.outputs.source_sha }}"
-    assert build.get("with", {}).get("image_names") == ""
+    expected_images = "${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}"
+    assert build.get("if") == (
+        "inputs.dry_run != true && "
+        "(inputs.scoped_manifest != '' && inputs.services != '' || "
+        "inputs.scoped_manifest == '' && needs.validate.outputs.services != '')"
+    )
+    assert build.get("with", {}).get("image_names") == expected_images
+    deploy_step = next(
+        step for step in steps_for(workflow, "deploy")
+        if step.get("name") == "Deploy or print dry-run plan"
+    )
+    assert deploy_step.get("env", {}).get("RELEASE_SERVICES") == expected_images
 
 
 class ReleaseAcceptanceOutcomeTests(unittest.TestCase):
@@ -388,12 +431,14 @@ def main() -> None:
     require("source_sha must be a full lowercase 40-character SHA for hotfix or scoped release")
     require("scripts/verify-vecta-postsubmit.py")
     require("--branch main")
+    require("--candidate-shas")
+    require("--live-sha")
     require("gh api repos/ZenoWangzy/vecta/commits/main --jq .sha")
     require("selecting latest Vecta main SHA")
-    require("source_sha: ${{ steps.source.outputs.sha }}")
+    require("source_sha: ${{ steps.postsubmit.outputs.sha }}")
     require("source_sha: ${{ needs.validate.outputs.source_sha }}")
     require("uses: ./.github/workflows/build-mypc-images.yml")
-    require('image_names: ""')
+    require("image_names: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}")
     require("MYPC_NEXUS_ADMIN_PASSWORD: ${{ secrets.MYPC_NEXUS_ADMIN_PASSWORD }}")
     require("VECTA_READ_TOKEN: ${{ secrets.VECTA_READ_TOKEN }}")
     require("DEPLOY_HOST: root@127.0.0.1")
@@ -450,8 +495,6 @@ def main() -> None:
         ):
             assert fragment in infra_run, (job_name, fragment)
         assert "extraheader" not in infra_run and "git config --global" not in infra_run
-    # validate documented worst case: infra checkout 18 min (bootstrap 4.5 + route probes and fetch 13), VectA fetch 30.
-    # Each step carries its cap, and the job cap must cover the sum of those caps.
     validate_steps = {str(step.get("name", "")): step for step in steps_for(release, "validate")}
     step_budgets = {
         "Checkout infra contract": 18,
@@ -463,7 +506,19 @@ def main() -> None:
         assert isinstance(cap, int) and cap >= minimum, (name, cap)
         step_cap_total += cap
     validate_cap = release["jobs"]["validate"].get("timeout-minutes")
-    assert isinstance(validate_cap, int) and validate_cap >= step_cap_total, (validate_cap, step_cap_total)
+    candidate_scan_minutes = 30 * 3 * 3 * 30 / 60
+    evidence_wait_minutes = 600 / 60
+    final_probe_minutes = 3 * 3 * 30 / 60
+    required_with_margin = (
+        step_cap_total + candidate_scan_minutes + evidence_wait_minutes + final_probe_minutes + 10
+    )
+    assert isinstance(validate_cap, int) and validate_cap >= required_with_margin, (
+        validate_cap,
+        required_with_margin,
+    )
+    assert validate_steps["Select newest green Postsubmit SHA and validate source"].get("timeout-minutes", 0) >= (
+        candidate_scan_minutes + evidence_wait_minutes + final_probe_minutes + 10
+    )
 
     engine_checkouts = [
         step for step in steps_for(release, "deploy")
@@ -539,5 +594,43 @@ def main() -> None:
     print("mypc release workflow contract: PASS")
 
 
+class ReviewRoundOneWorkflowTests(unittest.TestCase):
+    def test_timeout_reason_is_written_to_the_workflow_step_summary(self) -> None:
+        workflow = parse_workflow_yaml(RELEASE)
+        candidate_step = next(
+            step for step in steps_for(workflow, "validate")
+            if step.get("name") == "Select newest green Postsubmit SHA and validate source"
+        )
+        self.assertIn(
+            'bash scripts/report-postsubmit-failure.sh "$log" "$rc"',
+            str(candidate_step.get("run", "")),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "postsubmit.log"
+            summary = root / "summary.md"
+            log.write_text(
+                "postsubmit evidence wait timed out: timed out waiting for a successful exact-SHA "
+                "Postsubmit validate job newer than live SHA " + "a" * 40 + "\n"
+            )
+            result = subprocess.run(
+                ["bash", str(ROOT / "scripts/report-postsubmit-failure.sh"), str(log), "1"],
+                env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
+                text=True,
+                capture_output=True,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary_text = summary.read_text()
+        self.assertIn("timed out waiting for a successful exact-SHA", summary_text)
+        self.assertIn("等待 Postsubmit validate 完成后重新运行发布工作流", summary_text)
+        self.assertIn("a" * 40, summary_text)
+
+
 if __name__ == "__main__":
     main()
+    review_result = unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(ReviewRoundOneWorkflowTests)
+    )
+    if not review_result.wasSuccessful():
+        raise SystemExit(1)

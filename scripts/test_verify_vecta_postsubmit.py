@@ -634,5 +634,144 @@ class PostsubmitEvidenceWaitTests(unittest.TestCase):
         self.assertIn("waiting for Postsubmit validate", status_output.getvalue())
 
 
+class ReviewRoundOnePostsubmitTests(unittest.TestCase):
+    def test_exact_failure_falls_back_to_green_ancestor_for_docs_only_diff(self) -> None:
+        tip = "1" * 40
+        ancestor = "2" * 40
+
+        class FailedExactClient:
+            def __init__(self, *, api_url: str, token: str) -> None:
+                pass
+
+            def get_json(self, path: str, query: dict[str, str]):
+                if path.endswith(f"/compare/{tip}...main"):
+                    return {"status": "ahead"}
+                if path.endswith("/actions/workflows/ci.yml/runs"):
+                    sha = query["head_sha"]
+                    if sha == tip:
+                        return {"workflow_runs": [run(run_id=30, sha=tip)]}
+                    return {"workflow_runs": [run(run_id=10, sha=ancestor)]}
+                if path.endswith("/actions/runs/30/jobs"):
+                    return {"jobs": [job(job_id=40, conclusion="failure")]}
+                if path.endswith("/actions/runs/10/jobs"):
+                    return {"jobs": [job(job_id=20)]}
+                if path.endswith(f"/compare/{ancestor}...{tip}"):
+                    return {"status": "ahead", "files": [{"filename": "docs/readme.md"}]}
+                raise AssertionError(f"unexpected path {path}")
+
+            def get_json_list(self, path: str, query: dict[str, str]):
+                if path.endswith("/commits"):
+                    return [{"sha": tip}, {"sha": ancestor}]
+                raise AssertionError(f"unexpected path {path}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vecta_root = Path(tmp)
+            (vecta_root / "scripts").mkdir()
+            (vecta_root / "scripts" / "production-image-contract.json").write_text(
+                json.dumps({"images": [{"name": "demo", "dockerfile": "packages/demo/Dockerfile"}]})
+            )
+            dockerfile = vecta_root / "packages" / "demo" / "Dockerfile"
+            dockerfile.parent.mkdir(parents=True)
+            dockerfile.write_text(
+                "\n".join(["FROM node:20", "COPY packages/demo packages/demo", ""])
+            )
+
+            with patch.object(MODULE, "GitHubClient", FailedExactClient):
+                result = MODULE.verify(
+                    repo="ZenoWangzy/vecta",
+                    sha=tip,
+                    branch="main",
+                    token="fixture",
+                    api_url="https://api.github.com",
+                    vecta_root=vecta_root,
+                )
+
+        self.assertEqual(result, MODULE.EvidenceResult(10, 20, ancestor))
+
+    def test_selects_newest_green_sha_without_waiting_when_one_exists(self) -> None:
+        checked: list[str] = []
+
+        def evidence_for_sha(sha: str) -> MODULE.EvidenceResult:
+            checked.append(sha)
+            if sha == "head":
+                raise MODULE.EvidencePending("head Postsubmit is pending")
+            if sha == "red":
+                raise MODULE.EvidenceRejected("head Postsubmit failed")
+            return MODULE.EvidenceResult(10, 20, sha)
+
+        with patch.object(MODULE.time, "sleep", side_effect=AssertionError("should not wait")):
+            selected = MODULE.select_newest_green_sha_with_wait(
+                ["head", "red", "green", "live", "older"],
+                "live",
+                evidence_for_sha,
+                wait_seconds=600,
+                poll_seconds=15,
+            )
+
+        self.assertEqual(selected, "green")
+        self.assertEqual(checked, ["head", "red", "green"])
+
+    def test_waits_for_evidence_only_when_no_newer_green_sha_exists(self) -> None:
+        calls = 0
+        now = [0.0]
+        status_output = io.StringIO()
+
+        def evidence_for_sha(sha: str) -> MODULE.EvidenceResult:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise MODULE.EvidencePending("Postsubmit is pending")
+            return MODULE.EvidenceResult(11, 21, sha)
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        with (
+            patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(MODULE.time, "sleep", side_effect=sleep),
+            contextlib.redirect_stderr(status_output),
+        ):
+            selected = MODULE.select_newest_green_sha_with_wait(
+                ["pending", "live"],
+                "live",
+                evidence_for_sha,
+                wait_seconds=3,
+                poll_seconds=1,
+            )
+
+        self.assertEqual(selected, "pending")
+        self.assertEqual(calls, 2)
+        self.assertIn("no newer-than-live green SHA is available", status_output.getvalue())
+
+    def test_main_maps_evidence_timeout_to_exit_one_with_timeout_summary(self) -> None:
+        args = argparse.Namespace(
+            repo="ZenoWangzy/vecta",
+            sha=SHA,
+            branch="main",
+            vecta_checkout=None,
+            wait_seconds=600,
+            poll_seconds=15,
+        )
+        error_output = io.StringIO()
+
+        with (
+            patch.object(MODULE, "parse_args", return_value=args),
+            patch.dict(os.environ, {"VECTA_READ_TOKEN": "fixture"}),
+            patch.object(
+                MODULE,
+                "verify_with_wait",
+                side_effect=MODULE.EvidenceTimeout("timed out waiting for Postsubmit validate"),
+            ),
+            contextlib.redirect_stderr(error_output),
+        ):
+            exit_code = MODULE.main()
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(
+            error_output.getvalue(),
+            "postsubmit evidence wait timed out: timed out waiting for Postsubmit validate\n",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
