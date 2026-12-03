@@ -613,6 +613,52 @@ class AncestorFallbackVerifyTests(unittest.TestCase):
         self.assertEqual(now[0], 1)
         self.assertIn(f"selected Vecta release source SHA: {tip}", output.getvalue())
 
+    def test_completed_candidate_without_verdict_is_skipped_without_waiting(self) -> None:
+        tip = self.SHA_TIP
+        base_client = self._fake_client(["packages/demo/src/index.ts"])
+        for event, jobs in (
+            ("push", [job(conclusion="cancelled")]),
+            ("push", [job(conclusion="skipped")]),
+            ("pull_request", [job()]),
+            ("push", []),
+        ):
+            for fallback in ("exact-only", "no-ancestor", "image-diff"):
+                for live_sha in (self.SHA_ANCESTOR, "3" * 40):
+                    with self.subTest(event=event, jobs=jobs, fallback=fallback, live_sha=live_sha):
+                        class CompletedClient(base_client):
+                            def get_json(self, path, query):
+                                if path.endswith("/runs") and query["head_sha"] == tip:
+                                    return {"workflow_runs": [run(run_id=30, sha=tip, event=event)]}
+                                if path.endswith("/actions/runs/30/jobs"):
+                                    return {"jobs": jobs}
+                                return super().get_json(path, query)
+
+                            def get_json_list(self, path, query):
+                                if fallback == "no-ancestor":
+                                    return []
+                                return super().get_json_list(path, query)
+
+                        args = argparse.Namespace(
+                            repo="ZenoWangzy/vecta", sha=None, branch="main",
+                            candidate_shas=f"{tip}\n{self.SHA_ANCESTOR}\n{live_sha}",
+                            live_sha=live_sha,
+                            vecta_checkout=None if fallback == "exact-only" else str(self.vecta_root),
+                            wait_seconds=600, poll_seconds=15,
+                        )
+                        output = io.StringIO()
+                        with (
+                            patch.object(MODULE, "parse_args", return_value=args),
+                            patch.dict(os.environ, {"VECTA_READ_TOKEN": "fixture"}),
+                            patch.object(MODULE, "GitHubClient", CompletedClient),
+                            patch.object(MODULE.time, "sleep", side_effect=AssertionError("must not wait")),
+                            contextlib.redirect_stdout(output),
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            self.assertEqual(MODULE.main(), 0)
+                        self.assertIn(
+                            f"selected Vecta release source SHA: {self.SHA_ANCESTOR}", output.getvalue()
+                        )
+
     def test_failed_exact_candidate_without_safe_ancestor_is_skipped(self) -> None:
         tip = self.SHA_TIP
         base_client = self._fake_client(["packages/demo/src/index.ts"])
