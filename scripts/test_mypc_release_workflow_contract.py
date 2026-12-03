@@ -379,17 +379,6 @@ class ReleaseAcceptanceOutcomeTests(unittest.TestCase):
         )
 
 
-def bootstrap_download_retry_contract() -> None:
-    for name, source, expected_bootstraps in (
-        ("mypc release", RELEASE, 2),
-        ("mypc image build", BUILD, 1),
-    ):
-        assert source.count("retry_bootstrap_download() {") == expected_bootstraps, name
-        assert "for attempt in 1 2 3; do" in source, name
-        assert "RANDOM" in source, name
-        assert "401|403|404" in source, name
-        assert "curl -fsSL --retry 3 --retry-delay 10" not in source, name
-
     def test_undeployed_release_stays_a_job_failure(self) -> None:
         self.assert_outcome(
             "未上线\n后续步骤未完成：批次验收 HOLD；下一步：处理发布错误\n",
@@ -416,6 +405,19 @@ def bootstrap_download_retry_contract() -> None:
             if step.get("name") == "Fail job when a release after-step remains incomplete"
         )
         self.assertIn("steps.release.outputs.release_acceptance_hold != 'true'", str(failure.get("if", "")))
+
+
+def bootstrap_download_retry_contract() -> None:
+    for name, source, expected_bootstraps in (
+        ("mypc release", RELEASE, 2),
+        ("mypc image build", BUILD, 1),
+    ):
+        assert source.count("retry_bootstrap_download() {") == expected_bootstraps, name
+        assert "for attempt in 1 2 3; do" in source, name
+        assert "RANDOM" in source, name
+        assert '[[ "$http_code" =~ ^4[0-9]{2}$' in source, name
+        assert '"$http_code" != 408 && "$http_code" != 429' in source, name
+        assert "curl -fsSL --retry 3 --retry-delay 10" not in source, name
 
 
 def release_acceptance_outcome_tests() -> bool:

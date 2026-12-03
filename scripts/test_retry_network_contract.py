@@ -37,7 +37,7 @@ fake_step() {
       echo recovered
       ;;
     auth) echo 'could not read Username' >&2; return 1 ;;
-    missing) echo 'fatal: not our ref' >&2; return 1 ;;
+    missing) echo "fatal: couldn't find remote ref" >&2; return 1 ;;
   esac
 }
 network_retry_command 'contract probe' fake_step
@@ -58,13 +58,13 @@ network_retry_command 'contract probe' fake_step
         capture_output=True,
         check=False,
     )
-    sleeps = [int(value) for value in sleep_file.read_text().splitlines()]
+    sleeps = [int(value) for value in sleep_file.read_text().splitlines()] if sleep_file.exists() else []
     return result, int(count_file.read_text()), sleeps
 
 
 def sync_pull_case(mode: str, directory: Path) -> tuple[subprocess.CompletedProcess[str], int, list[int]]:
     fake_bin = directory / "docker-bin"
-    fake_bin.mkdir()
+    fake_bin.mkdir(exist_ok=True)
     call_file = directory / f"docker-{mode}.calls"
     sleep_file = directory / f"docker-{mode}.sleep"
     docker = fake_bin / "docker"
@@ -108,7 +108,7 @@ def sync_pull_case(mode: str, directory: Path) -> tuple[subprocess.CompletedProc
         check=False,
     )
     count = int(call_file.read_text()) if call_file.exists() else 0
-    sleeps = [int(value) for value in sleep_file.read_text().splitlines()]
+    sleeps = [int(value) for value in sleep_file.read_text().splitlines()] if sleep_file.exists() else []
     return result, count, sleeps
 
 

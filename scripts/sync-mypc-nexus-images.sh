@@ -4,6 +4,9 @@
 # volumes, or prunes data.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+source "$SCRIPT_DIR/retry-network.sh"
+
 registry="${NEXUS_DOCKER_REGISTRY:-127.0.0.1:8082}"
 group_registry="${NEXUS_DOCKER_GROUP_REGISTRY:-127.0.0.1:8083}"
 sync_only="${NEXUS_SYNC_ONLY:-}"
@@ -31,6 +34,14 @@ run() {
   fi
 }
 
+run_network() {
+  if [ "$mode" = "execute" ]; then
+    network_retry_command "${1} ${2} network operation" "$@"
+  else
+    run "$@"
+  fi
+}
+
 push_image() {
   target="$1"
   if [ "$mode" != "execute" ]; then
@@ -38,13 +49,13 @@ push_image() {
     return 0
   fi
 
-  if docker push "$target"; then
+  if network_retry_command "docker push $target" docker push "$target"; then
     return 0
   fi
 
   if command -v skopeo >/dev/null 2>&1; then
     log "docker push failed; retry local image copy with skopeo"
-    skopeo copy --dest-tls-verify=false "docker-daemon:${target}" "docker://${target}"
+    network_retry_command "skopeo copy $target" skopeo copy --dest-tls-verify=false "docker-daemon:${target}" "docker://${target}"
   else
     return 1
   fi
@@ -102,7 +113,7 @@ sync_image() {
     else
       selected_source="${source_list[0]}"
       log "local source missing; pull ${selected_source}"
-      run docker pull "$selected_source"
+      run_network docker pull "$selected_source"
     fi
   else
     log "use local source ${selected_source}"
@@ -144,8 +155,8 @@ sync_manifest_index() {
   # source reference: skopeo rejects Docker references that include both.
   log "manifest index ${source_audit_ref} -> ${target}"
   if [ "$mode" = "execute" ]; then
-    if target_digest="$(skopeo inspect --no-tags --tls-verify=false \
-      --format '{{.Digest}}' "docker://${target}" 2>/dev/null)"; then
+    if target_digest="$(network_retry_command "skopeo inspect $target" skopeo inspect --no-tags --tls-verify=false \
+      --format '{{.Digest}}' "docker://${target}")"; then
       if [ "$target_digest" = "$source_digest" ]; then
         log "skip ${target}; manifest digest already matches ${target_digest}"
         return 0
@@ -156,13 +167,13 @@ sync_manifest_index() {
     fi
   fi
 
-  run skopeo copy --all --preserve-digests \
+  run_network skopeo copy --all --preserve-digests \
     --src-tls-verify=false --dest-tls-verify=false \
     "docker://${source_digest_ref}" "docker://${target}"
 
   if [ "$mode" = "execute" ]; then
-    if ! target_digest="$(skopeo inspect --no-tags --tls-verify=false \
-      --format '{{.Digest}}' "docker://${target}" 2>/dev/null)"; then
+    if ! target_digest="$(network_retry_command "skopeo inspect $target" skopeo inspect --no-tags --tls-verify=false \
+      --format '{{.Digest}}' "docker://${target}")"; then
       echo "could not inspect target digest after copy: ${target}" >&2
       return 1
     fi
