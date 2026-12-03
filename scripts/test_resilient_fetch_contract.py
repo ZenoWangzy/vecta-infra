@@ -174,6 +174,91 @@ def routing() -> None:
         print("route --select-route prints the chosen proxy, empty for direct")
 
 
+def retry_policy_behavior() -> None:
+    """Transient fetches retry; credential and missing-ref failures stop immediately."""
+    real_git = shutil.which("git")
+    assert real_git
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        seed, origin = root / "seed", root / "origin.git"
+        assert git(["init", "-q", "-b", "main", str(seed)]).returncode == 0
+        assert git([*IDENTITY, "commit", "-q", "--allow-empty", "-m", "seed"], cwd=seed).returncode == 0
+        sha = git(["rev-parse", "HEAD"], cwd=seed).stdout.strip()
+        assert git(["init", "-q", "--bare", str(origin)]).returncode == 0
+        assert git(["push", "-q", str(origin), "HEAD:refs/heads/main"], cwd=seed).returncode == 0
+
+        shim_dir = root / "bin"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "case \" $* \" in\n"
+            "  *\" fetch \"*)\n"
+            "    count=\"$(cat \"$FETCH_RETRY_COUNT\")\"\n"
+            "    count=$((count + 1))\n"
+            "    printf '%s\\n' \"$count\" > \"$FETCH_RETRY_COUNT\"\n"
+            "    if [ \"$FETCH_RETRY_MODE\" = auth ]; then echo 'fatal: Authentication failed' >&2; exit 128; fi\n"
+            "    if [ \"$FETCH_RETRY_MODE\" = missing ]; then echo 'fatal: not our ref' >&2; exit 128; fi\n"
+            "    if [ \"$count\" -le 2 ]; then echo 'fatal: temporary network error' >&2; exit 128; fi\n"
+            "    ;;\n"
+            "esac\n"
+            f"exec {repr(real_git)} \"$@\"\n"
+        )
+        shim.chmod(0o755)
+        fake_sleep = shim_dir / "sleep"
+        fake_sleep.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$1\" >> \"$FETCH_SLEEP_LOG\"\n"
+        )
+        fake_sleep.chmod(0o755)
+
+        def run(mode: str, name: str) -> tuple[subprocess.CompletedProcess[str], int, list[int]]:
+            count_file, sleep_file = root / f"{name}.count", root / f"{name}.sleep"
+            count_file.write_text("0\n")
+            sleep_file.write_text("")
+            env = {
+                **os.environ,
+                "PATH": f"{shim_dir}:{os.environ['PATH']}",
+                "FETCH_TOKEN": TOKEN,
+                "FETCH_RETRY_COUNT": str(count_file),
+                "FETCH_RETRY_MODE": mode,
+                "FETCH_SLEEP_LOG": str(sleep_file),
+                "RESILIENT_FETCH_BACKOFF": "10",
+                "GIT_TERMINAL_PROMPT": "0",
+            }
+            destination = root / name
+            result = subprocess.run(
+                ["bash", str(SCRIPT_PATH), f"file://{origin}", sha, str(destination)],
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=120,
+            )
+            sleeps = [int(value) for value in sleep_file.read_text().splitlines()]
+            return result, int(count_file.read_text()), sleeps
+
+        transient, transient_count, transient_sleeps = run("transient", "transient")
+        assert transient.returncode == 0, transient.stderr
+        assert transient_count == 3, transient_count
+        assert len(transient_sleeps) == 2, transient_sleeps
+        assert 10 <= transient_sleeps[0] <= 20, transient_sleeps
+        assert 20 <= transient_sleeps[1] <= 40, transient_sleeps
+        print(f"transient fetch: attempts={transient_count}, backoff={transient_sleeps} (exit code: {transient.returncode})")
+
+        auth, auth_count, auth_sleeps = run("auth", "auth")
+        assert auth.returncode != 0, "authentication refusal must fail"
+        assert auth_count == 1, auth_count
+        assert auth_sleeps == [], auth_sleeps
+        print(f"authentication refusal: attempts={auth_count} (exit code: {auth.returncode})")
+
+        missing, missing_count, missing_sleeps = run("missing", "missing")
+        assert missing.returncode != 0, "a missing ref must fail"
+        assert missing_count == 1, missing_count
+        assert missing_sleeps == [], missing_sleeps
+        print(f"missing ref: attempts={missing_count} (exit code: {missing.returncode})")
+
+
 def global_rewrite() -> None:
     """A global url.*.insteadOf to a stale local mirror (mypc includeIf cache bridge) must not hide origin."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -208,6 +293,9 @@ def global_rewrite() -> None:
 def static() -> None:
     source = SCRIPT_PATH.read_text()
     assert "for attempt in 1 2 3; do" in source
+    assert "function resilient_fetch_delay" in source
+    assert "RANDOM" in source
+    assert "is_deterministic_fetch_error" in source
     assert "timeout 4m git \"${egress_args[@]}\" -C \"$dir\" fetch" in source
     assert "GIT_HTTP_LOW_SPEED_LIMIT=1024" in source and "GIT_HTTP_LOW_SPEED_TIME=60" in source
     assert 'trap \'rm -f "$askpass"\' EXIT' in source
@@ -222,6 +310,7 @@ def static() -> None:
 def main() -> None:
     static()
     behaviour()
+    retry_policy_behavior()
     routing()
     global_rewrite()
     print("resilient fetch contract: PASS")
