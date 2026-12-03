@@ -345,7 +345,10 @@ def assert_static_contract(workflow: str) -> None:
         "command -v timeout >/dev/null",
         "GIT_HTTP_LOW_SPEED_LIMIT=0",
         "LC_ALL=C",
-        'fetch_with_auth --depth=1 "$source" "$SOURCE_SHA"',
+        'local attempt_timeout="$1"',
+        'timeout "$attempt_timeout" git "${egress_args[@]}" -C "$target" fetch "$@"',
+        'fetch_with_auth 2m --depth=1 "$source" "$SOURCE_SHA"',
+        'fetch_with_auth 30m --no-tags',
         'remote="https://github.com/ZenoWangzy/vecta.git"',
         'git -C "$target" switch --detach "$SOURCE_SHA"',
         'checkout_sha="$(git -C "$target" rev-parse HEAD)"',
@@ -378,8 +381,8 @@ def assert_static_contract(workflow: str) -> None:
         r"\becho\b[^\n]*\$(?:VECTA_READ_TOKEN|\{VECTA_READ_TOKEN[^}]*\})",
         FETCH_SCRIPT,
     )
-    assert FETCH_SCRIPT.count('fetch_with_auth --depth=1') == 2
-    assert 'fetch_with_auth --no-tags' in FETCH_SCRIPT
+    assert FETCH_SCRIPT.count('fetch_with_auth 2m --depth=1') == 2
+    assert 'fetch_with_auth 30m --no-tags' in FETCH_SCRIPT
     assert '--filter=blob:none' not in FETCH_SCRIPT
     assert '+refs/heads/main:refs/remotes/origin/main' in FETCH_SCRIPT
     assert FETCH_SCRIPT.count("https://github.com/ZenoWangzy/vecta.git") == 1
