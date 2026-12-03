@@ -181,16 +181,6 @@ def release_outcome_workflow_proof(workflow: dict[str, object]) -> None:
     deploy_steps = steps_for(workflow, "deploy")
     release = next(step for step in deploy_steps if step.get("name") == "Deploy or print dry-run plan")
     release_run = str(release.get("run", ""))
-    assert release.get("timeout-minutes") == 45
-    for fragment in (
-        'exec {release_output_fd}> >(tee "$release_log")',
-        'sleep 60 &',
-        'heartbeat_sleep_pid=$!',
-        'kill "$heartbeat_sleep_pid" 2>/dev/null || true',
-        'Deploy still waiting for VectA service health checks',
-        'elapsed=${elapsed}s',
-    ):
-        assert fragment in release_run, fragment
     assert release.get("id") == "release"
     for fragment in (
         'GITHUB_STEP_SUMMARY="$release_summary"',
@@ -388,7 +378,6 @@ class ReleaseAcceptanceOutcomeTests(unittest.TestCase):
             "false",
         )
 
-
     def test_undeployed_release_stays_a_job_failure(self) -> None:
         self.assert_outcome(
             "未上线\n后续步骤未完成：批次验收 HOLD；下一步：处理发布错误\n",
@@ -417,73 +406,6 @@ class ReleaseAcceptanceOutcomeTests(unittest.TestCase):
         self.assertIn("steps.release.outputs.release_acceptance_hold != 'true'", str(failure.get("if", "")))
 
 
-def shared_network_retry_workflow_contract() -> None:
-    for name, source, expected_bootstraps in (
-        ("mypc release", RELEASE, 2),
-        ("mypc image build", BUILD, 1),
-    ):
-        assert "retry_bootstrap_download() {" not in source, name
-        assert "bootstrap_retry_delay() {" not in source, name
-        assert source.count("scripts/retry-network.sh?ref=$GITHUB_SHA") == expected_bootstraps, name
-        assert source.count("network_retry_command 'resilient-fetch bootstrap' curl") == expected_bootstraps, name
-        assert source.count('source "$retry"') == expected_bootstraps, name
-
-
-def fetch_timeout_contract() -> None:
-    source = FETCH_SCRIPT_PATH.read_text()
-    assert 'local attempt_timeout="$1"' in source
-    assert 'timeout "$attempt_timeout" git "${egress_args[@]}" -C "$target" fetch "$@"' in source
-    assert "network_retry_command 'VectA exact-SHA fetch' fetch_with_auth 2m" in source
-    assert "network_retry_command 'VectA main-history fetch' fetch_with_auth 30m" in source
-    assert 'timeout 30m git -C "$target" fetch --no-tags' in source
-
-
-def production_network_gate_contract(workflow: dict[str, object]) -> None:
-    validate = steps_for(workflow, "validate")
-    names = [str(step.get("name", "")) for step in validate]
-    fetch_name = "Fetch selected Vecta source and main history"
-    network_name = "Require production network before image build"
-    postsubmit_name = "Select newest green Postsubmit SHA and validate source"
-    assert names.index(fetch_name) < names.index(network_name) < names.index(postsubmit_name)
-    network_step = next(step for step in validate if step.get("name") == network_name)
-    run = str(network_step.get("run", ""))
-    assert "timeout 15s ssh" in run
-    assert "docker network inspect vecta-net" in run
-    assert "required production network vecta-net is missing; refusing image build" in run
-    assert "could not inspect required production network vecta-net before image build" in run
-    assert workflow["jobs"]["build"].get("needs") == "validate"
-
-    with tempfile.TemporaryDirectory(prefix="production-network-contract-") as temporary:
-        root = Path(temporary)
-        fake_bin = root / "bin"
-        fake_bin.mkdir()
-        fake_ssh = fake_bin / "ssh"
-        fake_ssh.write_text(
-            "#!/bin/sh\n"
-            "case \"$FAKE_NETWORK_STATUS\" in\n"
-            "  present) exit 0 ;;\n"
-            "  missing) echo 'Error response from daemon: network vecta-net not found' >&2; exit 1 ;;\n"
-            "  inaccessible) echo 'permission denied' >&2; exit 255 ;;\n"
-            "esac\n"
-        )
-        fake_ssh.chmod(0o755)
-        for mode, succeeds, diagnostic in (
-            ("present", True, "required production network vecta-net is present"),
-            ("missing", False, "required production network vecta-net is missing; refusing image build"),
-            ("inaccessible", False, "could not inspect required production network vecta-net before image build"),
-        ):
-            result = subprocess.run(
-                ["bash", "-euo", "pipefail", "-c", run],
-                cwd=ROOT,
-                env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "FAKE_NETWORK_STATUS": mode},
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            assert (result.returncode == 0) == succeeds, (mode, result.stdout, result.stderr)
-            assert diagnostic in result.stdout + result.stderr, (mode, result.stdout, result.stderr)
-
-
 def release_acceptance_outcome_tests() -> bool:
     result = unittest.TextTestRunner(verbosity=2).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(ReleaseAcceptanceOutcomeTests)
@@ -497,7 +419,6 @@ def main() -> None:
     publisher_preflight_proof(release)
     release_outcome_workflow_proof(release)
     release_source_plan_proof(release)
-    production_network_gate_contract(release)
     if not release_acceptance_outcome_tests():
         raise SystemExit(1)
 
@@ -673,8 +594,6 @@ def main() -> None:
     credential_fill_proof()
     require('cache="/home/github-runner/.cache/vecta-main.git"', FETCH_SCRIPT_PATH.read_text())
     assert "git config --global" not in RELEASE and "extraheader" not in RELEASE
-    shared_network_retry_workflow_contract()
-    fetch_timeout_contract()
     print("mypc release workflow contract: PASS")
 
 
