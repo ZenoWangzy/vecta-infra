@@ -378,6 +378,18 @@ class ReleaseAcceptanceOutcomeTests(unittest.TestCase):
             "false",
         )
 
+
+def bootstrap_download_retry_contract() -> None:
+    for name, source, expected_bootstraps in (
+        ("mypc release", RELEASE, 2),
+        ("mypc image build", BUILD, 1),
+    ):
+        assert source.count("retry_bootstrap_download() {") == expected_bootstraps, name
+        assert "for attempt in 1 2 3; do" in source, name
+        assert "RANDOM" in source, name
+        assert "401|403|404" in source, name
+        assert "curl -fsSL --retry 3 --retry-delay 10" not in source, name
+
     def test_undeployed_release_stays_a_job_failure(self) -> None:
         self.assert_outcome(
             "未上线\n后续步骤未完成：批次验收 HOLD；下一步：处理发布错误\n",
@@ -594,6 +606,7 @@ def main() -> None:
     credential_fill_proof()
     require('cache="/home/github-runner/.cache/vecta-main.git"', FETCH_SCRIPT_PATH.read_text())
     assert "git config --global" not in RELEASE and "extraheader" not in RELEASE
+    bootstrap_download_retry_contract()
     print("mypc release workflow contract: PASS")
 
 
