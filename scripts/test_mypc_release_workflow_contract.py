@@ -269,7 +269,8 @@ def release_source_plan_proof(workflow: dict[str, object]) -> None:
     assert validate.get("outputs", {}).get("services") == "${{ steps.plan.outputs.services }}"
     assert build.get("with", {}).get("source_sha") == "${{ needs.validate.outputs.source_sha }}"
     expected_images = "${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}"
-    assert build.get("if") == (
+    build_if = " ".join(str(build.get("if", "")).split())
+    assert build_if == (
         "inputs.dry_run != true && "
         "(inputs.scoped_manifest != '' && inputs.services != '' || "
         "inputs.scoped_manifest == '' && needs.validate.outputs.services != '')"
