@@ -34,7 +34,6 @@ def run_selected_dry_run() -> str:
             "NEXUS_SYNC_ONLY": HERMES_TARGET,
             "NEXUS_DOCKER_REGISTRY": "127.0.0.1:8082",
             "NEXUS_DOCKER_GROUP_REGISTRY": "127.0.0.1:8083",
-            "VECTA_NETWORK_RETRY_BASE_SECONDS": "0",
         }
         result = subprocess.run(
             ["bash", str(SCRIPT), "--dry-run"],
@@ -95,7 +94,7 @@ def run_selected_execute(
             "      exit_code=\"$FAKE_SECOND_EXIT\"\n"
             "      digest=\"$FAKE_SECOND_DIGEST\"\n"
             "    fi\n"
-            "    if [ \"$exit_code\" -ne 0 ]; then echo 'manifest unknown' >&2; exit \"$exit_code\"; fi\n"
+            "    if [ \"$exit_code\" -ne 0 ]; then exit \"$exit_code\"; fi\n"
             "    printf '%s\\n' \"$digest\"\n"
             "    ;;\n"
             "  copy)\n"
@@ -122,7 +121,6 @@ def run_selected_execute(
             "FAKE_SECOND_DIGEST": second_digest,
             "FAKE_SECOND_EXIT": str(second_exit),
             "FAKE_COPY_EXIT": str(copy_exit),
-            "VECTA_NETWORK_RETRY_BASE_SECONDS": "0",
         }
         if candidate_ref is not None:
             environment["NEXUS_SYNC_HERMES_REF"] = candidate_ref
@@ -224,7 +222,7 @@ def main() -> None:
         first_exit=1, copy_exit=47
     )
     assert failed_copy.returncode == 47
-    assert failed_copy_calls == [expected_inspect, "copy", "copy", "copy"]
+    assert failed_copy_calls == [expected_inspect, "copy"]
     assert failed_copy_args == expected_copy_args
 
     for tag, digest in (("fixture-v1", "a" * 64), ("fixture-v2", "b" * 64)):

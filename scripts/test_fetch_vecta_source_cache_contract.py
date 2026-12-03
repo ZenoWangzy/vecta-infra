@@ -130,7 +130,6 @@ def run_fetch(
     assert 'cache="/home/github-runner/.cache/vecta-main.git"' not in script_text
     (scripts_dir / "fetch-vecta-source.sh").write_text(script_text)
     shutil.copyfile(helper, scripts_dir / "vecta-main-history.sh")
-    shutil.copyfile(ROOT / "scripts" / "retry-network.sh", scripts_dir / "retry-network.sh")
     shutil.copyfile(ROOT / "scripts" / "resilient-fetch.sh", scripts_dir / "resilient-fetch.sh")
 
     env = os.environ.copy()
@@ -149,7 +148,6 @@ def run_fetch(
             ),
             "GIT_CALLS": str(calls_file),
             "CURL_CALLS": str(curl_calls),
-            "VECTA_NETWORK_RETRY_BASE_SECONDS": "0",
             **(extra_env or {}),
         }
     )

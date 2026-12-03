@@ -7,7 +7,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 source "$SCRIPT_DIR/vecta-main-history.sh"
-source "$SCRIPT_DIR/retry-network.sh"
 
 include_main_history=false
 case "${1:-}" in
@@ -73,11 +72,11 @@ ASKPASS
 {
   printf 'header = "Authorization: Bearer %s"\n' "$VECTA_READ_TOKEN"
   printf 'header = "Accept: application/vnd.github+json"\n'
-  printf 'connect-timeout = 30\n'
+  printf 'retry = 5\nretry-delay = 5\nconnect-timeout = 30\n'
   printf 'speed-limit = 10240\nspeed-time = 60\n'
 } > "$curl_config"
 
-comparison_json="$(network_retry_command 'VectA ancestry download' curl -fsSL --config "$curl_config" \
+comparison_json="$(curl -fsSL --config "$curl_config" \
   "https://api.github.com/repos/ZenoWangzy/vecta/compare/$SOURCE_SHA...$SOURCE_BRANCH?per_page=1")"
 merge_base_sha="$(printf '%s' "$comparison_json" | node -e '
   let input = "";
@@ -159,40 +158,43 @@ select_egress() {
 }
 
 fetch_with_auth() {
-  local attempt_timeout="$1"
-  shift
   GIT_HTTP_LOW_SPEED_LIMIT=0 \
     LC_ALL=C \
     GIT_ASKPASS="$askpass" \
     GIT_ASKPASS_REQUIRE=force \
     GIT_TERMINAL_PROMPT=0 \
-    timeout "$attempt_timeout" git "${egress_args[@]}" -C "$target" fetch "$@"
+    timeout 30m git "${egress_args[@]}" -C "$target" fetch "$@"
 }
 
 fetch_exact() {
   local source="$1"
   [ "$source" != "$remote" ] || select_egress
-  if [ "$source" = "$remote" ]; then
-    network_retry_command 'VectA exact-SHA fetch' fetch_with_auth 2m --depth=1 "$source" "$SOURCE_SHA" || return 1
-  else
-    fetch_with_auth 2m --depth=1 "$source" "$SOURCE_SHA" || return 1
-  fi
+  fetch_with_auth --depth=1 "$source" "$SOURCE_SHA" || return 1
   git -C "$target" fsck --connectivity-only "$SOURCE_SHA"
 }
 
 fetch_main_from_github() {
-  local shallow
+  local attempt shallow
   select_egress
-  shallow="$(git -C "$target" rev-parse --is-shallow-repository)"
-  local history_args=()
-  if [ "$shallow" = true ]; then
-    history_args+=(--unshallow)
-  fi
-  network_retry_command 'VectA main-history fetch' fetch_with_auth 30m --no-tags \
-    "${history_args[@]}" "$remote" +refs/heads/main:refs/remotes/origin/main || return 1
-  git -C "$target" fsck --connectivity-only refs/remotes/origin/main || return 1
-  vecta_main_history_is_complete "$target/.git" refs/remotes/origin/main || return 1
-  echo "Fetched VectA main history from GitHub (runner cache was stale or unavailable)"
+  for attempt in 1 2 3; do
+    shallow="$(git -C "$target" rev-parse --is-shallow-repository)"
+    local history_args=()
+    if [ "$shallow" = true ]; then
+      history_args+=(--unshallow)
+    fi
+    if fetch_with_auth --no-tags \
+      "${history_args[@]}" "$remote" +refs/heads/main:refs/remotes/origin/main \
+      && git -C "$target" fsck --connectivity-only refs/remotes/origin/main \
+      && vecta_main_history_is_complete "$target/.git" refs/remotes/origin/main; then
+      echo "Fetched VectA main history from GitHub (runner cache was stale or unavailable)"
+      return 0
+    fi
+    if [ "$attempt" -lt 3 ]; then
+      echo "Retrying VectA main history fetch after transient failure"
+    fi
+  done
+  echo "VectA main history fetch from GitHub failed after 3 attempts; the runner cache was stale or unavailable" >&2
+  return 1
 }
 
 source_loaded=false
@@ -222,12 +224,17 @@ if [ "$source_loaded" = false ]; then
     cache_tip="$(git --git-dir="$cache" rev-parse refs/heads/main 2>/dev/null || echo unresolvable)"
   fi
   echo "Cache at $cache is not warm for $SOURCE_SHA (cache main = $cache_tip); falling back to a direct exact-SHA fetch from GitHub."
-  if fetch_exact "$remote"; then
-    source_loaded=true
-  else
-    echo "VectA clone failed after bounded network retries" >&2
-    exit 1
-  fi
+  for attempt in 1 2 3; do
+    if fetch_exact "$remote"; then
+      source_loaded=true
+      break
+    fi
+    if [ "$attempt" -eq 3 ]; then
+      echo "VectA clone failed after 3 attempts" >&2
+      exit 1
+    fi
+    echo "Retrying VectA clone after transient network failure"
+  done
 fi
 
 test "$source_loaded" = true

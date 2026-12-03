@@ -151,19 +151,10 @@ jobs:
           if ! git -C "$target" cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then
             # The fetch script lives in the infra checkout it fetches, so bootstrap it at GITHUB_SHA first (bounded curl).
             boot="$(mktemp)"
-            retry="$(mktemp)"
-            auth_config="$(mktemp)"
-            trap 'rm -f -- "$boot" "$retry" "$auth_config"' EXIT
-            chmod 600 "$auth_config"
-            printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github.raw+json"\n' \
-              "$FETCH_TOKEN" > "$auth_config"
-            curl -fsSL --connect-timeout 30 --max-time 60 --retry 2 --retry-delay 10 \
-              --config "$auth_config" -o "$retry" \
-              "https://api.github.com/repos/ZenoWangzy/vecta-infra/contents/scripts/retry-network.sh?ref=$GITHUB_SHA"
-            source "$retry"
-            network_retry_command 'resilient-fetch bootstrap' curl -fsSL --connect-timeout 30 --max-time 60 \
-              --config "$auth_config" -o "$boot" \
-              "https://api.github.com/repos/ZenoWangzy/vecta-infra/contents/scripts/resilient-fetch.sh?ref=$GITHUB_SHA"
+            trap 'rm -f "$boot"' EXIT
+            curl -fsSL --retry 3 --retry-delay 10 --connect-timeout 30 --max-time 60 \
+              --config <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github.raw+json"\n' "$FETCH_TOKEN") \
+              -o "$boot" "https://api.github.com/repos/ZenoWangzy/vecta-infra/contents/scripts/resilient-fetch.sh?ref=$GITHUB_SHA"
             bash "$boot" https://github.com/ZenoWangzy/vecta-infra.git "$GITHUB_SHA" "$target"
           fi
           git -C "$target" fsck --connectivity-only "$GITHUB_SHA"
