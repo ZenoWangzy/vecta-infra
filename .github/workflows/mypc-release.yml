@@ -266,6 +266,13 @@ jobs:
           derived_services="$(sed -n 's/^services=//p' <<< "$plan_output" | tail -n 1)"
           printf 'services=%s\n' "$derived_services" >> "$GITHUB_OUTPUT"
           printf 'image_names=%s\n' "$derived_services" >> "$GITHUB_OUTPUT"
+          if [[ -z "$derived_services" ]]; then
+            reason="derived service plan is empty for selected $SOURCE_SHA (live $PREVIOUS_SHA)"
+            if [[ "$SOURCE_SHA" == "$PREVIOUS_SHA" ]]; then
+              reason="selected $SOURCE_SHA equals live"
+            fi
+            printf 'nothing to deploy: %s\n' "$reason" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           printf 'mypc-release: build and deploy services=%s\n' "${derived_services:-none}"
 
   build:

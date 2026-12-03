@@ -63,7 +63,7 @@ class EvidencePending(EvidenceError):
 
 
 class EvidenceMissing(EvidencePending):
-    """No exact-SHA run exists and ancestor evidence does not cover this SHA."""
+    """No exact-SHA verdict or pending run exists, and ancestor evidence is unsafe."""
 
 
 class EvidenceRejected(EvidenceError):
@@ -448,7 +448,11 @@ def verify(
         return jobs
 
     exact_runs = runs_for(sha)
-    missing_evidence = EvidencePending if exact_runs else EvidenceMissing
+    missing_evidence = (
+        EvidencePending
+        if any(run.get("status") in {"queued", "in_progress"} for run in exact_runs)
+        else EvidenceMissing
+    )
     exact_verdict = find_evidence_verdict(
         exact_runs, jobs_for_run, sha=sha, branch=branch
     )

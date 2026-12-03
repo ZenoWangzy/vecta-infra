@@ -676,6 +676,26 @@ class ReviewRoundTwoWorkflowTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output, {"services": "admin-console,employee-runtime", "image_names": "admin-console,employee-runtime"})
 
+    def test_empty_service_plan_explains_why_nothing_is_deployed_in_log_and_summary(self):
+        selected = "1" * 40
+        for live, reason in (
+            (selected, f"selected {selected} equals live"),
+            ("2" * 40, f"derived service plan is empty for selected {selected} (live {'2' * 40})"),
+        ):
+            with self.subTest(live=live), tempfile.TemporaryDirectory() as tmp:
+                summary = Path(tmp) / "summary.md"
+                result, output, _ = self.run_step("Print diff-derived service plan", {
+                    "SOURCE_SHA": selected, "PREVIOUS_SHA": live,
+                    "RELEASE_MODE": "release", "REQUESTED_SERVICES": "",
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                }, {"vecta/scripts/release/mypc-release.sh":
+                    '#!/bin/bash\nwhile (($#)); do\ncase "$1" in\n--plan-only) echo services=; exit 0;;\nesac\nshift\ndone\nexit 64\n'})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, {"services": "", "image_names": ""})
+                expected = f"nothing to deploy: {reason}\n"
+                self.assertIn(expected, result.stdout)
+                self.assertEqual(summary.read_text(), expected)
+
     def test_current_workflow_contract(self):
         release_source_plan_proof(parse_workflow_yaml(RELEASE))
 
