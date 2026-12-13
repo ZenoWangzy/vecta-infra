@@ -259,11 +259,11 @@ jobs:
           args=(--source-sha "$SOURCE_SHA" --mode "$RELEASE_MODE" --baseline-sha "$PREVIOUS_SHA" --plan-only)
           if [[ -n "$REQUESTED_SERVICES" ]]; then args+=(--services "$REQUESTED_SERVICES"); fi
           plan_output="$(bash vecta/scripts/release/mypc-release.sh "${args[@]}")"
-          grep -q '^services=' <<< "$plan_output" || {
+          grep -qE '^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z )?services=' <<< "$plan_output" || {
             echo 'VectA controller did not return its derived service plan' >&2
             exit 75
           }
-          derived_services="$(sed -n 's/^services=//p' <<< "$plan_output" | tail -n 1)"
+          derived_services="$(sed -nE 's/^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z )?services=//p' <<< "$plan_output" | tail -n 1)"
           printf 'services=%s\n' "$derived_services" >> "$GITHUB_OUTPUT"
           printf 'image_names=%s\n' "$derived_services" >> "$GITHUB_OUTPUT"
           if [[ -z "$derived_services" ]]; then
