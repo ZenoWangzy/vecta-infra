@@ -255,7 +255,8 @@ def release_source_plan_proof(workflow: dict[str, object]) -> None:
     for fragment in (
         "--baseline-sha \"$PREVIOUS_SHA\" --plan-only",
         "bash vecta/scripts/release/mypc-release.sh",
-        "grep -q '^services='",
+        "grep -qE '^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z )?services='",
+        "sed -nE 's/^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z )?services=//p' <<< \"$plan_output\" | tail -n 1",
         "printf 'services=%s\\n' \"$derived_services\" >> \"$GITHUB_OUTPUT\"",
     ):
         assert fragment in plan_run, fragment
