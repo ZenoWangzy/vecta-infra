@@ -8,6 +8,11 @@ name: Release Vecta on mypc
         required: false
         default: ""
         description: Optional release candidate; leave empty to select the newest green main SHA. Required for hotfix or scoped release
+      confirm_unsafe_migrations:
+        type: string
+        required: false
+        default: ""
+        description: Full 40-hex candidate SHA whose confirm-at-release migrations the dispatcher confirms
       mode:
         type: choice
         required: true
@@ -49,6 +54,7 @@ jobs:
     environment: production
     outputs:
       source_sha: ${{ steps.postsubmit.outputs.sha }}
+      live_sha: ${{ steps.live.outputs.sha }}
       services: ${{ steps.plan.outputs.services }}
       image_names: ${{ steps.plan.outputs.image_names }}
       build_full_image_set: ${{ steps.plan.outputs.build_full_image_set }}
@@ -115,7 +121,7 @@ jobs:
           echo "selected Vecta source SHA: $source_sha"
 
       - name: Resolve latest successful production Deployment SHA
-        if: inputs.scoped_manifest == ''
+        if: inputs.scoped_manifest == '' || inputs.confirm_unsafe_migrations != ''
         id: live
         env:
           GH_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
@@ -394,6 +400,43 @@ jobs:
           }
           echo "ZF_ENGINE_DIR=$version_dir/engine" >> "$GITHUB_ENV"
 
+      - name: Confirm unsafe migrations for selected candidate
+        if: inputs.confirm_unsafe_migrations != ''
+        env:
+          CONFIRM_UNSAFE_MIGRATIONS_INPUT: ${{ inputs.confirm_unsafe_migrations }}
+          GH_TOKEN: ${{ inputs.dry_run && secrets.VECTA_PRODUCTION_READ_TOKEN || secrets.VECTA_PRODUCTION_RELEASE_TOKEN }}
+          RELEASE_BUILD_ALREADY_COMPLETED: ${{ inputs.dry_run != true && '1' || '0' }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          LIVE_SHA: ${{ needs.validate.outputs.live_sha }}
+          RELEASE_MODE: ${{ inputs.mode }}
+          RELEASE_SERVICES: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}
+          SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DEPLOY_HOST: root@127.0.0.1
+          REPO_DIR: ${{ github.workspace }}/vecta
+          DISPATCH_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRM_UNSAFE_MIGRATIONS_INPUT" =~ ^[0-9a-f]{40}$ ]] || {
+            echo 'confirm_unsafe_migrations must be a full lowercase 40-character candidate SHA' >&2
+            exit 1
+          }
+          [[ "$CONFIRM_UNSAFE_MIGRATIONS_INPUT" == "$SOURCE_SHA" ]] || {
+            echo "confirm_unsafe_migrations must match selected candidate $SOURCE_SHA" >&2
+            exit 1
+          }
+          bash "$REPO_DIR/scripts/release/run-release.sh" --confirm-unsafe-migrations "$LIVE_SHA" "$SOURCE_SHA"
+          record_file="$AGENT_HOME/unsafe-migration-confirmation.json"
+          {
+            printf '## Unsafe migrations confirmed\n\n'
+            printf -- '- Candidate: `%s`\n' "$SOURCE_SHA"
+            printf -- '- Live base: `%s`\n' "$LIVE_SHA"
+            printf -- '- Dispatcher: `%s`\n' "$DISPATCH_ACTOR"
+            printf -- '- Workflow run: %s/%s/actions/runs/%s\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf 'Confirmed migration paths:\n'
+            jq -r '.migrations[]' "$record_file" | sed 's/^/- `&`/'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Prepare authenticated acceptance credentials
         if: ${{ inputs.dry_run != true }}
         env:
@@ -419,6 +462,8 @@ jobs:
           SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
           DRY_RUN: ${{ inputs.dry_run }}
           DEPLOY_HOST: root@127.0.0.1
+          LIVE_SHA: ${{ needs.validate.outputs.live_sha }}
+          REPO_DIR: ${{ github.workspace }}/vecta
         run: |
           set -euo pipefail
           [[ -n "$GH_TOKEN" ]] || {

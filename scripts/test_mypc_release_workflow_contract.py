@@ -573,7 +573,8 @@ def main() -> None:
     assert "secrets: inherit" not in RELEASE
     assert "RELEASE_DEPLOY_LOCK_SCRIPT" not in RELEASE
     assert "9222" not in RELEASE
-    assert "run-release.sh" not in RELEASE
+    assert RELEASE.count("run-release.sh") == 1
+    assert RELEASE.count("--confirm-unsafe-migrations") == 1
     assert "runs-on: [self-hosted, mypc, prod-build]" in RELEASE
     assert RELEASE.count("secrets.VECTA_PRODUCTION_ACCEPTANCE_ENV") == 1
     assert "secrets.VECTA_RELEASE_TOKEN" not in RELEASE
@@ -701,6 +702,70 @@ class ReviewRoundTwoWorkflowTests(unittest.TestCase):
         release_source_plan_proof(parse_workflow_yaml(RELEASE))
 
 
+class UnsafeMigrationConfirmationWorkflowTests(unittest.TestCase):
+    def test_dispatch_confirmation_is_bound_to_selected_candidate_before_release(self):
+        workflow = parse_workflow_yaml(RELEASE)
+        inputs = workflow["on"]["workflow_dispatch"]["inputs"]
+        confirmation_input = inputs["confirm_unsafe_migrations"]
+        self.assertEqual(confirmation_input["type"], "string")
+        self.assertFalse(confirmation_input["required"])
+        self.assertEqual(confirmation_input["default"], "")
+        self.assertEqual(
+            confirmation_input["description"],
+            "Full 40-hex candidate SHA whose confirm-at-release migrations the dispatcher confirms",
+        )
+
+        validate = workflow["jobs"]["validate"]
+        self.assertEqual(validate["outputs"]["live_sha"], "${{ steps.live.outputs.sha }}")
+        live_step = next(
+            step for step in steps_for(workflow, "validate")
+            if step.get("name") == "Resolve latest successful production Deployment SHA"
+        )
+        self.assertEqual(
+            live_step["if"],
+            "inputs.scoped_manifest == '' || inputs.confirm_unsafe_migrations != ''",
+        )
+
+        deploy_steps = steps_for(workflow, "deploy")
+        names = [step.get("name") for step in deploy_steps]
+        confirm_step = next(
+            step for step in deploy_steps if step.get("name") == "Confirm unsafe migrations for selected candidate"
+        )
+        release_step = next(
+            step for step in deploy_steps if step.get("name") == "Deploy or print dry-run plan"
+        )
+        self.assertEqual(confirm_step["if"], "inputs.confirm_unsafe_migrations != ''")
+        self.assertLess(names.index("Build the pinned Vecta engine pack"), names.index(confirm_step["name"]))
+        self.assertLess(names.index(confirm_step["name"]), names.index(release_step["name"]))
+
+        confirm_env = confirm_step["env"]
+        release_env = release_step["env"]
+        for key in (
+            "GH_TOKEN", "RELEASE_BUILD_ALREADY_COMPLETED", "SOURCE_SHA", "RELEASE_MODE",
+            "RELEASE_SERVICES", "SCOPED_MANIFEST", "DRY_RUN", "DEPLOY_HOST", "LIVE_SHA", "REPO_DIR",
+        ):
+            self.assertEqual(confirm_env[key], release_env[key], key)
+        self.assertEqual(confirm_env["SOURCE_SHA"], "${{ needs.validate.outputs.source_sha }}")
+        self.assertEqual(confirm_env["LIVE_SHA"], "${{ needs.validate.outputs.live_sha }}")
+        self.assertEqual(confirm_env["CONFIRM_UNSAFE_MIGRATIONS_INPUT"], "${{ inputs.confirm_unsafe_migrations }}")
+
+        run = str(confirm_step["run"])
+        regex_check = '[[ "$CONFIRM_UNSAFE_MIGRATIONS_INPUT" =~ ^[0-9a-f]{40}$ ]]'
+        candidate_check = '[[ "$CONFIRM_UNSAFE_MIGRATIONS_INPUT" == "$SOURCE_SHA" ]]'
+        confirmation_call = (
+            'bash "$REPO_DIR/scripts/release/run-release.sh" '
+            '--confirm-unsafe-migrations "$LIVE_SHA" "$SOURCE_SHA"'
+        )
+        self.assertIn(regex_check, run)
+        self.assertIn(candidate_check, run)
+        self.assertLess(run.index(candidate_check), run.index(confirmation_call))
+        self.assertIn(confirmation_call, run)
+        self.assertIn("jq -r '.migrations[]'", run)
+        self.assertIn("${{ github.actor }}", str(confirm_step["env"]))
+        self.assertIn("GITHUB_SERVER_URL", run)
+        self.assertIn("GITHUB_RUN_ID", run)
+
+
 class ReviewRoundOneWorkflowTests(unittest.TestCase):
     def test_timeout_reason_is_written_to_the_workflow_step_summary(self) -> None:
         workflow = parse_workflow_yaml(RELEASE)
@@ -738,6 +803,7 @@ if __name__ == "__main__":
     review_result = unittest.TextTestRunner(verbosity=2).run(
         unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in (
             ReviewRoundOneWorkflowTests, ReviewRoundTwoWorkflowTests,
+            UnsafeMigrationConfirmationWorkflowTests,
         ))
     )
     if not review_result.wasSuccessful():
