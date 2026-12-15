@@ -128,11 +128,10 @@ load_cache_main_history() {
     echo "VectA main history cache at $cache is stale or incomplete; it will be refreshed from GitHub if needed" >&2
   fi
 }
-# A main publish (vecta ci.yml "Publish validated source") leaves a shallow boundary
-# on main until warm-vecta-source-cache.service unshallows it on its next 10-minute
-# tick. Wait for that repair before any GitHub fallback.
+# The proxy-backed GitHub fetch takes about a minute, so fall back immediately by default.
+# Callers can set VECTA_CACHE_WAIT_SECONDS to wait for the warmer.
 wait_for_warm_cache_main() {
-  local waited=0 limit="${VECTA_CACHE_WAIT_SECONDS:-900}" step="${VECTA_CACHE_WAIT_STEP:-30}"
+  local waited=0 limit="${VECTA_CACHE_WAIT_SECONDS:-0}" step="${VECTA_CACHE_WAIT_STEP:-30}"
   while ! { vecta_main_history_is_complete "$cache" refs/heads/main \
     && git --git-dir="$cache" merge-base --is-ancestor "$SOURCE_SHA" refs/heads/main 2>/dev/null; }; do
     [ "$waited" -lt "$limit" ] || return 1

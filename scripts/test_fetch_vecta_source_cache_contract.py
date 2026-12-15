@@ -85,6 +85,8 @@ def make_fixture(root: Path) -> tuple[Path, Path, str]:
 def install_command_shims(root: Path, real_git: str) -> tuple[Path, Path]:
     fake_bin = root / "bin"
     fake_bin.mkdir()
+    real_sleep = shutil.which("sleep")
+    assert real_sleep
     git_shim = fake_bin / "git"
     git_shim.write_text(
         "#!/bin/sh\n"
@@ -108,6 +110,14 @@ def install_command_shims(root: Path, real_git: str) -> tuple[Path, Path]:
         "printf '%s' \"$COMPARE_RESPONSE\"\n"
     )
     curl_shim.chmod(0o755)
+    sleep_shim = fake_bin / "sleep"
+    sleep_shim.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"$SLEEP_CALLS\"\n"
+        "[ \"${SLEEP_FAIL:-false}\" != true ] || exit 97\n"
+        f"exec '{real_sleep}' \"$@\"\n"
+    )
+    sleep_shim.chmod(0o755)
     return fake_bin, git_shim
 
 
@@ -133,6 +143,7 @@ def run_fetch(
     shutil.copyfile(ROOT / "scripts" / "resilient-fetch.sh", scripts_dir / "resilient-fetch.sh")
 
     env = os.environ.copy()
+    env.pop("VECTA_CACHE_WAIT_SECONDS", None)
     env.update(
         {
             "PATH": f"{fake_bin}:{env['PATH']}",
@@ -148,6 +159,7 @@ def run_fetch(
             ),
             "GIT_CALLS": str(calls_file),
             "CURL_CALLS": str(curl_calls),
+            "SLEEP_CALLS": str(invocation / "sleep-calls"),
             **(extra_env or {}),
         }
     )
@@ -232,16 +244,18 @@ def main() -> None:
             shallow_calls,
             shallow_curl_calls,
             HISTORY_HELPER,
-            extra_env={"VECTA_CACHE_WAIT_SECONDS": "0"},
+            extra_env={"SLEEP_FAIL": "true", "VECTA_CACHE_WAIT_STEP": "900"},
         )
         assert rejected.returncode != 0, rejected.stdout + rejected.stderr
         assert "is stale or incomplete" in rejected.stderr, rejected.stderr
+        assert "Waiting for the runner cache warmer" not in rejected.stderr, rejected.stderr
+        assert not (root / f"run-{shallow_cache.name}" / "sleep-calls").exists()
         shallow_github_fetches = [
             line for line in shallow_calls.read_text().splitlines()
             if "fetch" in line.split() and GITHUB_SOURCE in line
         ]
         assert shallow_github_fetches, shallow_calls.read_text()
-        print("fetch-vecta-source main-history contract: shallow main rejected; GitHub fallback selected")
+        print("fetch-vecta-source main-history contract: shallow main fell back to GitHub without waiting")
         assert any("ls-remote" in line for line in shallow_calls.read_text().splitlines())
         assert not any("http.proxy" in line for line in shallow_github_fetches), shallow_github_fetches
         proxied_cache = root / "shallow-main-proxied.git"
