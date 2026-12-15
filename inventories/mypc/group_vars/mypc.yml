@@ -128,7 +128,6 @@ fleet_gateway_instances_container_path: /app/data/instances
 fleet_gateway_container_data_dir: /app/data/instances
 fleet_gateway_uploads_host_path: /data/ocee/data/fleet-gateway/uploads
 fleet_gateway_knowledge_host_path: /data/ocee/packages/rag-service/knowledge
-fleet_gateway_templates_host_path: /data/ocee/templates
 fleet_gateway_shared_plugins_host_path: /data/ocee/deploy/instances/shared/plugins
 fleet_gateway_litellm_config_host_path: /data/ocee/infra/litellm/config.yaml
 fleet_gateway_container_name: openclaw-fleet-gateway

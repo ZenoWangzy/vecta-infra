@@ -92,14 +92,13 @@
     docker inspect {{ fleet_gateway_container_name | quote }} |
     jq -e --arg instances {{ fleet_gateway_instances_host_path | quote }}
     --arg knowledge {{ fleet_gateway_knowledge_host_path | quote }}
-    --arg templates {{ fleet_gateway_templates_host_path | quote }}
     --arg plugins {{ fleet_gateway_shared_plugins_host_path | quote }}
     --arg litellm {{ fleet_gateway_litellm_config_host_path | quote }}
     --arg audit_dir {{ fleet_gateway_audit_dir | quote }}
     --arg audit_volume {{ fleet_gateway_audit_volume | quote }}
     '([.[0].Mounts[] | select(.Source == $instances and .Destination == "/app/data/instances" and .RW)] | length == 1)
     and ([.[0].Mounts[] | select(.Source == $knowledge and .Destination == "/app/knowledge" and .RW)] | length == 1)
-    and ([.[0].Mounts[] | select(.Source == $templates and .Destination == "/app/templates" and (.RW | not))] | length == 1)
+    and ([.[0].Mounts[] | select(.Destination == "/app/templates")] | length == 0)
     and ([.[0].Mounts[] | select(.Source == $plugins and .Destination == "/app/shared-plugins" and (.RW | not))] | length == 1)
     and ([.[0].Mounts[] | select(.Source == $litellm and .Destination == "/app/litellm-config.yaml" and (.RW | not))] | length == 1)
     and ([.[0].Mounts[] | select(.Source == "/var/run/docker.sock" and .Destination == "/var/run/docker.sock" and .RW)] | length == 1)
@@ -418,7 +417,6 @@
     volumes:
       - "{{ fleet_gateway_instances_host_path }}:/app/data/instances:rw"
       - "{{ fleet_gateway_knowledge_host_path }}:/app/knowledge:rw"
-      - "{{ fleet_gateway_templates_host_path }}:/app/templates:ro"
       - "{{ fleet_gateway_shared_plugins_host_path }}:/app/shared-plugins:ro"
       - "{{ fleet_gateway_litellm_config_host_path }}:/app/litellm-config.yaml:ro"
       - "{{ fleet_gateway_audit_volume }}:{{ fleet_gateway_audit_dir }}:rw"
