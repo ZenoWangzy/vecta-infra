@@ -1,0 +1,43 @@
+name: Read-only release timing check
+on:
+  push:
+    branches: [diag/release-timing]
+permissions: {}
+jobs:
+  diag:
+    runs-on: [self-hosted, mypc, prod-build]
+    timeout-minutes: 10
+    steps:
+      - name: Collect numbers
+        run: |
+          set -uo pipefail
+          umask 077
+          out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
+          q() { timeout 60 docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=50000' openclaw-postgres psql -U openclaw_poc -d "$1" -At -F '|' -c "$2"; }
+          {
+            echo "## databases"
+            for db in $(q openclaw_poc "select datname from pg_database where not datistemplate"); do
+              echo "$db fruit=$(q "$db" "select to_regclass('fruit.v4_cash_movements') is not null")"
+              if [ "$(q "$db" "select to_regclass('fruit.v4_cash_movements') is not null")" = t ]; then
+                echo "cash rows: $(q "$db" "select count(*), count(corrects_cash_movement_id) from fruit.v4_cash_movements")"
+                echo "duplicate groups: $(q "$db" "select count(*) from (select 1 from fruit.v4_cash_movements where corrects_cash_movement_id is not null group by tenant_id, ledger_subject_id, corrects_cash_movement_id having count(*) > 1) d")"
+              fi
+            done
+            echo "## role"; q openclaw_poc "select rolsuper, rolbypassrls from pg_roles where rolname=current_user"
+            echo "## sizes"; q openclaw_poc "select c.relname, c.reltuples::bigint, pg_size_pretty(pg_total_relation_size(c.oid)) from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname='public' and (c.relname in ('proactive_outbox','tenants','employee_roles','tenant_scenario_pack_installs','system_settings') or c.relname like 'audit_log%') order by 2 desc"
+            echo "## outbox indexes"; q openclaw_poc "select indexdef from pg_indexes where tablename='proactive_outbox'"
+            echo "## outbox lookup plan"; q openclaw_poc "explain select id from proactive_outbox where tenant_id='x' and instance_id='y' and trigger_meta->>'eventId'='z' limit 1"
+            echo "## installs"; q openclaw_poc "select count(distinct tenant_id), count(*) from tenant_scenario_pack_installs where status='installed'"
+            echo "## token events"; q openclaw_poc "select to_char(occurred_at at time zone 'utc','HH24:MI:SS'), instance_id, employee_id, model, input_tokens, metadata_json->>'cache_hit_tokens', metadata_json->>'cache_miss_tokens', output_tokens, usage_source, metadata_json->>'latency_ms', metadata_json->>'duration_ms' from token_usage_events where occurred_at >= '2026-12-16T10:13:00Z' order by occurred_at"
+            echo "## token metadata keys"; q openclaw_poc "select distinct jsonb_object_keys(metadata_json) from token_usage_events where occurred_at >= '2026-12-16T00:00:00Z'"
+            echo "## gateway log"
+            docker logs --since 2026-12-16T10:19:30Z --until 2026-12-16T10:25:30Z openclaw-fleet-gateway > "$out.log" 2>&1
+            wc -l < "$out.log"
+            ids="$(grep -F scenario-pack-releases "$out.log" | grep -oE '"reqId":"[^"]+"' | sort -u)"
+            grep -F scenario-pack-releases "$out.log" | cut -c1-600
+            [ -z "$ids" ] || grep -F "$ids" "$out.log" | cut -c1-600
+            echo "## notification"; grep -iE 'scenario-pack|notification enqueue' "$out.log" | cut -c1-400 | head -20
+            rm -f -- "$out.log"
+          } > "$out" 2>&1
+          setfacl -m u:zfworker:r "$out"
+          echo "lines $(wc -l < "$out")"
