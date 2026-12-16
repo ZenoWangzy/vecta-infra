@@ -1,0 +1,83 @@
+name: Fast lane
+run-name: Fast lane ${{ inputs.action }} ${{ inputs.source_sha }}
+
+"on":
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+        description: Full 40-hex SHA on VectA main
+      action:
+        type: choice
+        required: true
+        default: deploy
+        options:
+          - deploy
+          - rollback
+        description: deploy puts the compiled code of this commit live; rollback returns to the released image
+      dry_run:
+        type: boolean
+        required: false
+        default: false
+        description: Run every check and change nothing
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mypc-fast-lane
+  cancel-in-progress: false
+
+jobs:
+  fast-lane:
+    runs-on: [self-hosted, mypc, prod-build]
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Checkout infra release contract
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "GITHUB_SHA must be a full lowercase Git SHA" >&2; exit 1; }
+          target="${GITHUB_WORKSPACE:?}"
+          # actions/checkout has no slow-link retry: one 30 s stall killed runs 44391317843 and 44417360328.
+          find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          # The fetch script lives in the infra checkout it fetches, so bootstrap it at GITHUB_SHA first (bounded curl).
+          # The bootstrap goes to api.github.com, which mypc reaches directly; the script then picks its own proxy route.
+          boot="$(mktemp)"
+          trap 'rm -f "$boot"' EXIT
+          curl -fsSL --retry 3 --retry-delay 10 --connect-timeout 30 --max-time 60 \
+            --config <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github.raw+json"\n' "$FETCH_TOKEN") \
+            -o "$boot" "https://api.github.com/repos/ZenoWangzy/vecta-infra/contents/scripts/resilient-fetch.sh?ref=$GITHUB_SHA"
+          bash "$boot" https://github.com/ZenoWangzy/vecta-infra.git "$GITHUB_SHA" "$target"
+          test "$(git -C "$target" rev-parse HEAD)" = "$GITHUB_SHA"
+          [ -z "$(git -C "$target" status --porcelain --untracked-files=all)" ]
+
+      - name: Fetch selected Vecta source and main history
+        run: bash scripts/fetch-vecta-source.sh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_BRANCH: main
+          VECTA_READ_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
+
+      - name: Run the fast lane
+        env:
+          GH_TOKEN: ${{ secrets.VECTA_PRODUCTION_RELEASE_TOKEN }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          ACTION: ${{ inputs.action }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          DEPLOY_HOST: root@127.0.0.1
+          REPO_DIR: ${{ github.workspace }}/vecta
+        run: |
+          set -euo pipefail
+          export AGENT_HOME="$HOME/.vecta-agent/mypc-release"
+          mkdir -p "$AGENT_HOME"
+          rc=0
+          bash vecta/scripts/release/fast-lane.sh "$ACTION" "$SOURCE_SHA" 2>&1 | tee "$RUNNER_TEMP/fast-lane.log" || rc=$?
+          grep '^FAST-LANE' "$RUNNER_TEMP/fast-lane.log" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
+          if [[ "$rc" == 3 ]]; then
+            echo '::error::this change takes the normal release; see the slow reason above'
+          fi
+          exit "$rc"
