@@ -621,6 +621,140 @@ class ReviewRoundTwoWorkflowTests(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
             return result, outputs, probe.read_text() if probe.exists() else ""
 
+    def run_release_step(self, release_script, filter_script=None):
+        workflow = parse_workflow_yaml(RELEASE)
+        step = next(
+            step for step in steps_for(workflow, "deploy")
+            if step.get("name") == "Deploy or print dry-run plan"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_path = root / "vecta/scripts/release/mypc-release.sh"
+            release_path.parent.mkdir(parents=True)
+            release_path.write_text(release_script)
+            release_path.chmod(0o755)
+            if filter_script is not False:
+                filter_path = root / "scripts/filter-release-output.py"
+                filter_path.parent.mkdir(parents=True)
+                if filter_script is None:
+                    source_filter = ROOT / "scripts/filter-release-output.py"
+                    if source_filter.is_file():
+                        filter_path.write_text(source_filter.read_text())
+                else:
+                    filter_path.write_text(filter_script)
+            output = root / "output"
+            summary = root / "step-summary.md"
+            log_mode_probe = root / "release-log-mode-before"
+            release_env = {
+                "GH_TOKEN": "fake-token",
+                "SOURCE_SHA": "b" * 40,
+                "RELEASE_MODE": "release",
+                "RELEASE_SERVICES": "",
+                "SCOPED_MANIFEST": "",
+                "DRY_RUN": "false",
+                "LIVE_SHA": "a" * 40,
+                "REPO_DIR": str(root / "vecta"),
+            }
+            result = subprocess.run(
+                ["bash", "-c", step["run"]], cwd=root, text=True, errors="replace", capture_output=True,
+                env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(root),
+                     "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": str(root),
+                     "LOG_MODE_PROBE": str(log_mode_probe), **release_env},
+            )
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
+            summary_text = summary.read_text() if summary.exists() else ""
+            log_path = root / "vecta-release-output.log"
+            log_mode = log_path.stat().st_mode & 0o777 if log_path.exists() else None
+            log_mode_before = int(log_mode_probe.read_text(), 8) if log_mode_probe.exists() else None
+            return result, outputs, summary_text, log_mode, log_mode_before, str(root)
+
+    def test_release_output_is_filtered_before_log_and_step_summary(self):
+        commit = "a13987654321" + "b" * 28
+        digest = "a13987654321" + "c" * 52
+        release_script = f'''#!/bin/bash
+set -euo pipefail
+stat -c '%a' "$RUNNER_TEMP/vecta-release-output.log" > "$LOG_MODE_PROBE"
+cat <<'LOG'
+account: user@example.com
+prefixed: t-1234abcd:user@example.com
+quoted: "user@example.com"
+mobile: 13800000000
+digit-boundary: 9138000000002
+image: ghcr.io/example/app@sha256:{digest}
+run_id=13987654321 job_id=13987654321 commit={commit} time=2026-12-15T12:34:56Z
+packages: @vecta/fleet-gateway package@1.2.3 user@users.noreply.github.com
+LOG
+cat <<'SUMMARY' > "$GITHUB_STEP_SUMMARY"
+已上线 {commit}
+后续步骤未完成：批次验收 HOLD（user@example.com）
+SUMMARY
+exit 1
+'''
+        result, outputs, summary, log_mode, log_mode_before, _ = self.run_release_step(release_script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        public_output = result.stdout + summary
+        self.assertNotIn("user@example.com", public_output)
+        self.assertNotRegex(public_output, r"(?<![0-9])13800000000(?![0-9])")
+        self.assertEqual(log_mode, 0o600)
+        self.assertEqual(log_mode_before, 0o600)
+        self.assertEqual(outputs.get("release_after_step_failure"), "true")
+        self.assertEqual(outputs.get("release_acceptance_hold"), "true")
+        self.assertEqual(summary.splitlines()[0], "已上线 " + commit)
+        self.assertIn("account: <account>", result.stdout)
+        self.assertIn("prefixed: t-1234abcd:<account>", result.stdout)
+        self.assertIn('quoted: "<account>"', result.stdout)
+        self.assertIn("mobile: <phone>", result.stdout)
+        self.assertIn("digit-boundary: 9138000000002", result.stdout)
+        self.assertIn(f"image: ghcr.io/example/app@sha256:{digest}", result.stdout)
+        self.assertIn(f"run_id=13987654321 job_id=13987654321 commit={commit} time=2026-12-15T12:34:56Z", result.stdout)
+        self.assertIn("@vecta/fleet-gateway package@1.2.3 user@users.noreply.github.com", result.stdout)
+        self.assertIn("后续步骤未完成：批次验收 HOLD（<account>）", summary)
+        self.assertEqual(result.stdout.count("Filtered account identifiers:"), 1)
+        self.assertIn("Filtered account identifiers: 5", result.stdout)
+
+    def test_filter_keeps_undecodable_bytes_and_the_release_umask(self):
+        release_script = '''#!/bin/bash
+printf 'release umask: %s\\n' "$(umask)"
+printf 'before \\xff after user@example.com\\n'
+printf '已上线\\n' > "$GITHUB_STEP_SUMMARY"
+'''
+        old_umask = os.umask(0o022)
+        try:
+            result, _, _, _, _, _ = self.run_release_step(release_script)
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("release umask: 0022", result.stdout)
+        self.assertIn("after <account>", result.stdout)
+        self.assertNotIn("withheld", result.stdout)
+
+    def assert_filter_failure_withholds_release_output(self, filter_script=None):
+        release_script = '''#!/bin/bash
+set -euo pipefail
+stat -c '%a' "$RUNNER_TEMP/vecta-release-output.log" > "$LOG_MODE_PROBE"
+printf 'account: user@example.com\\n'
+printf '未上线 user@example.com\\n' > "$GITHUB_STEP_SUMMARY"
+exit 7
+'''
+        result, outputs, summary, log_mode, log_mode_before, runner_temp = self.run_release_step(release_script, filter_script)
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(outputs.get("release_after_step_failure"), "false")
+        self.assertEqual(outputs.get("release_acceptance_hold"), "false")
+        self.assertNotIn("user@example.com", result.stdout + summary)
+        self.assertEqual(result.stdout.count("Release output withheld; runner file:"), 2)
+        self.assertIn(f"Release output withheld; runner file: {runner_temp}/vecta-release-output.log", result.stdout)
+        self.assertIn(f"Release output withheld; runner file: {runner_temp}/vecta-release-summary.md", summary)
+        self.assertEqual(log_mode, 0o600)
+        self.assertEqual(log_mode_before, 0o600)
+
+    def test_missing_release_output_filter_withholds_raw_text(self):
+        self.assert_filter_failure_withholds_release_output(False)
+
+    def test_failed_release_output_filter_withholds_raw_text(self):
+        self.assert_filter_failure_withholds_release_output(
+            "import sys\nsys.stdout.write(sys.stdin.read())\nraise SystemExit(1)\n"
+        )
+
     def test_explicit_source_is_retained_and_empty_input_selects_newest_green(self):
         requested, head, green, live = (digit * 40 for digit in "1234")
         workflow = parse_workflow_yaml(RELEASE)
