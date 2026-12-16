@@ -14,9 +14,13 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
-          p() { docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -U openclaw_poc -d "$1" -At -F '|' -c "$2"; }
-          {
-            p litellm_gateway "select to_char(\"startTime\",'HH24:MI:SS'), completion_tokens, coalesce(metadata::jsonb#>>'{usage_object,completion_tokens_details,reasoning_tokens}','null'), coalesce(metadata::jsonb#>>'{usage_object,completion_tokens_details}','null') from \"LiteLLM_SpendLogs\" where \"startTime\" between '2026-12-16 07:23' and '2026-12-16 07:29' order by 1"
-            echo "## by hour"; p litellm_gateway "select to_char(date_trunc('hour',\"startTime\"),'HH24'), count(*), count(*) filter (where (metadata::jsonb#>>'{usage_object,completion_tokens_details,reasoning_tokens}')::int > 0), round(avg((metadata::jsonb#>>'{usage_object,completion_tokens_details,reasoning_tokens}')::numeric)), round(avg(completion_tokens)) from \"LiteLLM_SpendLogs\" where \"startTime\" >= '2026-12-16 00:00' and status='success' group by 1 order by 1"
-          } >> "$out" 2>&1
+          echo "0730c6158b981ba0d2b42f23f7d5a51023fac6665817cba03b88a5109cefdf4d  /var/tmp/zf-prod-errors-readonly.sh" | sha256sum -c - || exit 1
+          for n in 1 2 3; do
+            raw="/var/tmp/zf-perr-$n.txt"; : > "$raw"; setfacl -m u:zfworker:r "$raw"
+            s=$(date +%s%N)
+            { printf 'ZF_NIGHT_CONFIG_JSON=%q\nexport ZF_NIGHT_CONFIG_JSON\n' "$(cat /var/tmp/zf-night-min.json)"; cat /var/tmp/zf-prod-errors-readonly.sh; } | timeout 12 bash -s > "$raw" 2>> "$out"; rc=$?
+            echo "run=$n rc=$rc ms=$(( ($(date +%s%N)-s)/1000000 )) lines=$(wc -l < "$raw") $(grep -aoE '^__[A-Z_]+__' "$raw" | sort | uniq -c | tr -s ' ' | paste -sd';')" >> "$out"
+            grep -a '^__PROD_ERRORS_TRUNCATED__\|^__PROD_ERRORS_READ_FAILED__' "$raw" | head -20 >> "$out"
+            [ "$n" = 3 ] || sleep 8
+          done
           echo "lines $(wc -l < "$out")"
