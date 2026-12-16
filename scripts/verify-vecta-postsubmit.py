@@ -424,6 +424,7 @@ def verify(
     token: str,
     api_url: str,
     vecta_root: Path | None = None,
+    live_first: bool = False,
 ) -> EvidenceResult:
     client = client_for_main_sha(
         repo=repo, sha=sha, branch=branch, token=token, api_url=api_url
@@ -481,7 +482,7 @@ def verify(
                 f"exact-SHA {POSTSUBMIT_JOB_NAME!r} job concluded {conclusion!r}"
             )
 
-    if vecta_root is None:
+    if vecta_root is None or (live_first and missing_evidence is EvidencePending):
         raise missing_evidence(
             f"successful exact-SHA {POSTSUBMIT_JOB_NAME!r} job for SHA {sha}"
         )
@@ -560,7 +561,7 @@ def verify_with_wait(
     deadline = time.monotonic() + wait_seconds
     while True:
         try:
-            return verify(**kwargs)
+            return verify(live_first=live_first, **kwargs)
         except EvidencePending as error:
             if live_first and not isinstance(error, EvidenceMissing):
                 return None
