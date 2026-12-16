@@ -28,8 +28,21 @@ jobs:
           FROM information_schema.columns
           WHERE table_name = 'tenant_scenario_pack_installs'
           ORDER BY table_schema, ordinal_position;
+          SELECT CASE WHEN EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'tenant_scenario_pack_installs'
+              AND column_name = 'updated_at'
+          ) THEN 'true' ELSE 'false' END AS has_updated_at
+          \gset
+          \if :has_updated_at
+          \set install_updated_at_expr i.updated_at::text
+          \else
+          \set install_updated_at_expr NULL::text
+          \endif
           \echo fruit_installs
-          SELECT i.tenant_id, p.pack_key, i.install_scope, i.status, v.version, i.updated_at
+          SELECT i.tenant_id, p.pack_key, i.install_scope, i.status, v.version, :install_updated_at_expr AS updated_at
           FROM tenant_scenario_pack_installs AS i
           JOIN scenario_packs AS p ON p.id = i.scenario_pack_id
           LEFT JOIN scenario_pack_versions AS v ON v.id = i.installed_version_id
