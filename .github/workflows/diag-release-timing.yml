@@ -17,26 +17,14 @@ jobs:
           q() { timeout 120 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=110000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' -c "$1"; }
           ms() { echo $(( $(date +%s%N) / 1000000 )); }
           {
-            echo "## audit indexes"; q "select left(indexdef,150) from pg_indexes where tablename='audit_log'"
-            run="$(q "select request_id from audit_log where event_type='scenario_pack.release.run_started' order by created_at desc limit 1")"
-            echo "## run row plan"; q "explain (analyze, buffers) SELECT payload->>'version' FROM audit_log WHERE tenant_id = '__system__' AND event_type = 'scenario_pack.release.run_started' AND resource = 'fruit-v4-workbench' AND request_id = '$run'"
-            echo "## advance rows plan"; q "explain (analyze, buffers) SELECT tenant_id, payload FROM audit_log WHERE event_type = 'scenario_pack.release.install_advance' AND resource = 'fruit-v4-workbench' AND request_id = '$run' ORDER BY tenant_id, payload->>'advancedAt' DESC NULLS LAST, id DESC"
-            echo "## outbox rows per recipient"; q "select count(*), pg_size_pretty(sum(pg_column_size(trigger_meta))::bigint) from proactive_outbox group by tenant_id, instance_id order by 1 desc limit 8"
-            top="$(q "select tenant_id||'|'||instance_id from proactive_outbox group by tenant_id, instance_id order by count(*) desc limit 1")"
-            echo "## outbox lookup of the largest recipient"; q "explain (analyze, buffers) select id from proactive_outbox where tenant_id='${top%%|*}' and instance_id='${top#*|}' and trigger_meta->>'eventId'='z' limit 1"
-            echo "## recipients"; q "select i.tenant_id, count(distinct er.employee_id) from tenant_scenario_pack_installs i join scenario_packs p on p.id=i.scenario_pack_id and p.pack_key='fruit-v4-workbench' join employee_roles er on er.tenant_id=i.tenant_id join roles r on r.id=er.role_id and r.tenant_id=er.tenant_id and r.level>=20 where i.status='installed' group by 1"
-            echo "## gateway requests"
-            docker logs --since 2026-12-16T10:22:50Z --until 2026-12-16T10:25:30Z openclaw-fleet-gateway > "$out.log" 2>&1
-            grep -E '"reqId":"req-(1ag|1ak)"' "$out.log" | grep -oE '"time":[0-9]+|"reqId":"[^"]+"|"method":"[A-Z]+"|"responseTime":[0-9.]+|"msg":"[^"]{0,60}' | paste -sd' ' | fold -w 110
-            echo "## slow messages"; grep -oE '"msg":"[^"]{0,60}' "$out.log" | sort | uniq -c | sort -rn | head -12
+            echo "## notifications"; q "select to_char(created_at at time zone 'utc','MM-DD HH24:MI:SS.MS'), to_char(updated_at at time zone 'utc','HH24:MI:SS'), channel, status, trigger_meta->'scenarioPackNotification'->>'version' from proactive_outbox where trigger_meta ? 'scenarioPackNotification' and created_at > now() - interval '3 days' order by created_at desc limit 60"
+            echo "## settings"; q "select name, setting from pg_settings where name in ('log_lock_waits','log_min_duration_statement','deadlock_timeout','lock_timeout','statement_timeout','synchronous_commit','shared_preload_libraries','jit','max_connections')"
+            echo "## statements"; q "select calls, round(max_exec_time::numeric), round(mean_exec_time::numeric,1), left(regexp_replace(query,'\s+',' ','g'),160) from pg_stat_statements where max_exec_time > 4000 order by max_exec_time desc limit 20"
+            echo "## outbox triggers"; q "select tgname, left(pg_get_triggerdef(oid),160) from pg_trigger where tgrelid='proactive_outbox'::regclass and not tgisinternal"
+            echo "## postgres log"; docker logs --since 2026-12-16T10:22:50Z --until 2026-12-16T10:25:30Z openclaw-postgres 2>&1 | cut -c1-200 | head -60
+            docker logs --since 2026-12-16T10:23:00Z --until 2026-12-16T10:25:16Z openclaw-fleet-gateway > "$out.log" 2>&1
+            echo "## gateway warnings"; grep -E '"level":(40|50)' "$out.log" | grep -oE '"time":[0-9]+|"msg":"[^"]{0,90}' | paste -sd' ' | sed 's/ "time"/\n"time"/g' | head -40
+            echo "## slow requests"; grep -oE '"responseTime":[0-9.]+' "$out.log" | cut -d: -f2 | sort -rn | head -12 | paste -sd' '
             rm -f -- "$out.log"
-            echo "## workspace"
-            for w in /home/github-runner/actions-runner-vecta-infra*/_work/vecta-infra/vecta-infra/vecta; do
-              [ -f "$w/package.json" ] || continue
-              echo "ws ${w#/home/github-runner/}" | cut -c1-60; ls -ld "$w/node_modules" "$w/packages/fruit-industry-pack/node_modules" 2>&1 | cut -c1-60
-              (cd "$w" && for n in 1 2; do s=$(ms); timeout 240 pnpm --silent --filter @vecta/fruit-industry-pack exec node -e 0 > /dev/null 2>&1; echo "pnpm exec $n rc=$? $(( $(ms)-s )) ms"; done; pnpm --version
-               s=$(ms); { cat scripts/ops/employee-runtime-target.sh; printf '\nexport ZF_RUNTIME_HOST=local\n'; cat scripts/release/fruit-runtime-coverage.sh; } | timeout 300 bash -s > "$out.cov" 2>&1; echo "coverage rc=$? lines=$(wc -l < "$out.cov") $(( $(ms)-s )) ms"; rm -f -- "$out.cov")
-            done
-            echo "## model calls"; q "select to_char(t.started_at at time zone 'utc','HH24:MI:SS'), t.employee_id, t.model, to_jsonb(t)->>'prompt_tokens', t.metadata_json->>'cache_hit_tokens', t.metadata_json->>'cache_miss_tokens', t.completion_tokens, to_jsonb(t)->>'latency_ms', to_jsonb(t)->>'duration_ms', t.event from trace_events t where t.service='hermes-agent' and t.span='hermes.litellm.chat' and t.event in ('span_completed','span_failed') and t.started_at >= '2026-12-16T10:13:00Z' order by t.started_at"
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
