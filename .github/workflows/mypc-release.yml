@@ -385,14 +385,14 @@ jobs:
             rm -rf -- "$GITHUB_WORKSPACE/zenoforge"
             run_timed engine-fetch env FETCH_TOKEN="$FETCH_TOKEN" bash scripts/resilient-fetch.sh \
               https://github.com/ZenoWangzy/zenoforge "$engine_sha" "$GITHUB_WORKSPACE/zenoforge" \
-              /home/github-runner/.cache/zenoforge.git
+              /home/github-runner/.cache/zenoforge.git || exit
             run_timed engine-pack env ENGINE_SYNC_STATE_DIR="$AGENT_HOME/engine-sync" \
             ZF_LOCAL_CLONE="$GITHUB_WORKSPACE/zenoforge" \
             ZF_URL=https://github.com/ZenoWangzy/zenoforge \
             VECTA_DIR="$GITHUB_WORKSPACE/vecta" \
             ZF_TARGET_CHECKOUT="$GITHUB_WORKSPACE/vecta" \
               bash vecta/.zenoforge/build/engine-sync.sh --build "$engine_sha" \
-                "$SOURCE_SHA" --out "$AGENT_HOME/engine-versions"
+                "$SOURCE_SHA" --out "$AGENT_HOME/engine-versions" || exit
             vecta_rev() { git -C "$GITHUB_WORKSPACE/vecta" rev-parse --verify --short=12 "$SOURCE_SHA:$1"; }
             version_id="${engine_sha:0:12}-$(vecta_rev .zenoforge/build/pack)-$(vecta_rev .agents/skills/vecta-code-review)-$(vecta_rev .agents/skills/web-advisor-provider)"
             version_dir="$AGENT_HOME/engine-versions/$version_id"

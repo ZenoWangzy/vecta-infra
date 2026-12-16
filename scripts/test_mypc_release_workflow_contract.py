@@ -189,6 +189,21 @@ class PublisherPreparationTests(unittest.TestCase):
         release_preparation_workflow_contract(parse_workflow_yaml(RELEASE))
         fruit_publisher_preparation_contract()
 
+    def test_timed_engine_preparation_calls_exit_on_failure(self) -> None:
+        workflow = parse_workflow_yaml(RELEASE)
+        steps = steps_for(workflow, "deploy")
+        step = next(
+            step for step in steps if step.get("name") == "Prepare release tools and pinned Vecta engine pack"
+        )
+        run = str(step.get("run", ""))
+        fetch_start = run.index("run_timed engine-fetch")
+        pack_start = run.index("run_timed engine-pack")
+        version_start = run.index("vecta_rev()")
+        fetch = run[fetch_start:pack_start].rstrip()
+        pack = run[pack_start:version_start].rstrip()
+        self.assertTrue(fetch.endswith("/home/github-runner/.cache/zenoforge.git || exit"))
+        self.assertTrue(pack.endswith('"$SOURCE_SHA" --out "$AGENT_HOME/engine-versions" || exit'))
+
 
 def release_outcome_workflow_proof(workflow: dict[str, object]) -> None:
     validate_steps = steps_for(workflow, "validate")
