@@ -122,34 +122,72 @@ def steps_for(workflow: dict[str, object], job_name: str) -> list[dict[str, obje
     return steps
 
 
-def publisher_preflight_proof(workflow: dict[str, object]) -> None:
-    """Catch missing operator dependencies before a production recreate, including dry runs."""
+def release_preparation_workflow_contract(workflow: dict[str, object]) -> None:
     steps = steps_for(workflow, "deploy")
     names = [step.get("name") for step in steps]
-    name = "Prepare unscoped Fruit workbench publisher"
+    name = "Prepare release tools and pinned Vecta engine pack"
     step = steps[names.index(name)]
     assert names.index("Fetch selected Vecta source and main history") < names.index(name)
     assert names.index(name) < names.index("Prepare authenticated acceptance credentials")
     assert names.index(name) < names.index("Deploy or print dry-run plan")
-    assert step.get("if") == "inputs.scoped_manifest == ''", "dry runs must prepare the publisher too"
-    assert "env" not in step, "an optional service hint must not skip required publisher setup"
+    assert step.get("if") is None
+    assert step.get("env", {}).get("SCOPED_MANIFEST") == "${{ inputs.scoped_manifest }}"
+    assert "REQUESTED_IMAGES" not in step.get("env", {})
+    run = str(step.get("run", ""))
+    publisher = run.index('bash scripts/prepare-scoped-fruit-publisher.sh "$PWD/vecta"')
+    engine_fetch = run.index("bash scripts/resilient-fetch.sh")
+    engine_build = run.index("bash vecta/.zenoforge/build/engine-sync.sh --build")
+    publisher_wait = run.index('wait "$publisher_pid"')
+    assert "if [[ -z \"$SCOPED_MANIFEST\" ]]" in run
+    assert publisher < engine_fetch < engine_build < publisher_wait
+    assert "RELEASE-PREP step=%s seconds=%s rc=%s" in run
+    assert "run_timed fruit-publisher" in run
+    assert "run_timed engine-fetch" in run
+    assert "run_timed engine-pack" in run
+    assert '[[ "$publisher_status" -eq 0 ]] || exit "$publisher_status"' in run
+    assert '[[ "$engine_status" -eq 0 ]] || exit "$engine_status"' in run
 
+
+def fruit_publisher_preparation_contract() -> None:
+    helper = ROOT / "scripts/prepare-scoped-fruit-publisher.sh"
+    source = helper.read_text()
+    assert "pnpm --filter '@vecta/fruit-industry-pack...' install" in source
+    assert "pnpm --silent --filter-prod '@vecta/fruit-industry-pack^...' build" in source
+    assert "platform:publish-v4-workbench" not in source
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        (root / "scripts").mkdir()
-        (root / "vecta").mkdir()
-        helper = root / "scripts/prepare-scoped-fruit-publisher.sh"
-        helper.write_text('set -eu\ntest "$1" = "$PWD/vecta"\ntouch prepared\n[ ! -f fail-prepare ]\n')
-        marker = root / "prepared"
-        result = subprocess.run(["bash", "-c", str(step["run"])], cwd=root,
-                                env={**os.environ, "REQUESTED_IMAGES": "admin-console"},
-                                text=True, capture_output=True)
+        binary = root / "bin"
+        home = root / "home"
+        checkout = root / "vecta"
+        binary.mkdir()
+        home.mkdir()
+        checkout.mkdir()
+        pnpm = binary / "pnpm"
+        pnpm.write_text(
+            '#!/usr/bin/env bash\nset -e\n'
+            'printf "%s\\n" "$*" >> "$HOME/pnpm.log"\n'
+            '[[ ! -e "$HOME/fail-pnpm" ]]\n'
+            '[[ "$*" != *platform:publish-v4-workbench* ]]\n'
+        )
+        pnpm.chmod(0o755)
+        env = {**os.environ, "PATH": f"{binary}:{os.environ['PATH']}", "HOME": str(home)}
+        result = subprocess.run(["bash", str(helper), str(checkout)], env=env, text=True, capture_output=True)
         assert result.returncode == 0, result.stderr
-        assert marker.exists(), "publisher setup must run even when the service hint omits Fruit"
-        (root / "fail-prepare").touch()
-        failed = subprocess.run(["bash", "-c", str(step["run"])], cwd=root,
-                                env={**os.environ, "REQUESTED_IMAGES": "admin-console"}, capture_output=True)
-        assert failed.returncode != 0, "publisher preparation failure must stop deployment"
+        calls = (home / "pnpm.log").read_text().splitlines()
+        assert len(calls) == 2, calls
+        assert " install " in f" {calls[0]} "
+        assert calls[1].endswith(" build")
+        (home / "fail-pnpm").touch()
+        (home / "pnpm.log").unlink()
+        failed = subprocess.run(["bash", str(helper), str(checkout)], env=env, text=True, capture_output=True)
+        assert failed.returncode != 0, "publisher dependency failure must stop release preparation"
+        assert len((home / "pnpm.log").read_text().splitlines()) == 1
+
+
+class PublisherPreparationTests(unittest.TestCase):
+    def test_release_preparation_contract(self) -> None:
+        release_preparation_workflow_contract(parse_workflow_yaml(RELEASE))
+        fruit_publisher_preparation_contract()
 
 
 def release_outcome_workflow_proof(workflow: dict[str, object]) -> None:
@@ -417,7 +455,8 @@ def release_acceptance_outcome_tests() -> bool:
 def main() -> None:
     release = parse_workflow_yaml(RELEASE)
     build = parse_workflow_yaml(BUILD)
-    publisher_preflight_proof(release)
+    release_preparation_workflow_contract(release)
+    fruit_publisher_preparation_contract()
     release_outcome_workflow_proof(release)
     release_source_plan_proof(release)
     if not release_acceptance_outcome_tests():
@@ -524,18 +563,15 @@ def main() -> None:
         candidate_scan_minutes + evidence_wait_minutes + final_probe_minutes + 10
     )
 
-    engine_checkouts = [
+    engine_preparation_steps = [
         step for step in steps_for(release, "deploy")
-        if step.get("name") == "Checkout pinned Zenoforge engine source"
+        if step.get("name") == "Prepare release tools and pinned Vecta engine pack"
     ]
-    assert len(engine_checkouts) == 1
-    engine_run = str(engine_checkouts[0].get("run", ""))
-    assert (
-        'bash scripts/resilient-fetch.sh https://github.com/ZenoWangzy/zenoforge "$ENGINE_SHA" "$GITHUB_WORKSPACE/zenoforge" /home/github-runner/.cache/zenoforge.git'
-        in engine_run
-    ), engine_run
-    assert engine_checkouts[0].get("env", {}).get("ENGINE_SHA") == "${{ steps.engine-pin.outputs.sha }}"
-    assert engine_checkouts[0].get("env", {}).get("FETCH_TOKEN") == "${{ github.token }}"
+    assert len(engine_preparation_steps) == 1
+    engine_run = str(engine_preparation_steps[0].get("run", ""))
+    assert 'FETCH_TOKEN="$FETCH_TOKEN" bash scripts/resilient-fetch.sh' in engine_run
+    assert 'https://github.com/ZenoWangzy/zenoforge "$engine_sha" "$GITHUB_WORKSPACE/zenoforge"' in engine_run
+    assert engine_preparation_steps[0].get("env", {}).get("FETCH_TOKEN") == "${{ github.token }}"
 
     for job_name in ("validate", "deploy"):
         fetch_steps = [
@@ -546,7 +582,7 @@ def main() -> None:
 
     engine_build_steps = [
         step for step in steps_for(release, "deploy")
-        if step.get("name") == "Build the pinned Vecta engine pack"
+        if step.get("name") == "Prepare release tools and pinned Vecta engine pack"
     ]
     assert len(engine_build_steps) == 1
     engine_build_run = str(engine_build_steps[0].get("run", ""))
@@ -899,7 +935,9 @@ class UnsafeMigrationConfirmationWorkflowTests(unittest.TestCase):
             step for step in deploy_steps if step.get("name") == "Deploy or print dry-run plan"
         )
         self.assertEqual(confirm_step["if"], "inputs.confirm_unsafe_migrations != ''")
-        self.assertLess(names.index("Build the pinned Vecta engine pack"), names.index(confirm_step["name"]))
+        self.assertLess(
+            names.index("Prepare release tools and pinned Vecta engine pack"), names.index(confirm_step["name"])
+        )
         self.assertLess(names.index(confirm_step["name"]), names.index(release_step["name"]))
 
         confirm_env = confirm_step["env"]
