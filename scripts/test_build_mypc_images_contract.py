@@ -139,6 +139,12 @@ def assert_static_contract(workflow: str) -> None:
     assert image_names["description"] == (
         "Comma-separated subset of contract images to build; empty builds the full contract."
     )
+    prebuild = triggers["workflow_dispatch"]["inputs"]["before_postsubmit"]
+    assert prebuild["default"] in (False, "false")
+    assert "before_postsubmit" not in triggers["workflow_call"]["inputs"]
+    release_workflow = ROOT / ".github/workflows/mypc-release.yml"
+    assert "before_postsubmit" not in release_workflow.read_text()
+    assert "before-postsubmit" not in release_workflow.read_text()
     assert "  workflow_call:\n    inputs:" in workflow
     assert set(re.findall(r"\$\{\{ secrets\.([A-Z0-9_]+) \}\}", workflow)) == {
         "MYPC_NEXUS_ADMIN_PASSWORD",

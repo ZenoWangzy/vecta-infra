@@ -911,6 +911,33 @@ class ReviewRoundOnePostsubmitTests(unittest.TestCase):
             "postsubmit evidence wait timed out: timed out waiting for Postsubmit validate\n",
         )
 
+    def test_prebuild_needs_the_sha_on_main_but_no_evidence(self) -> None:
+        args = argparse.Namespace(
+            repo="ZenoWangzy/vecta", sha=SHA, branch="main", vecta_checkout=None, before_postsubmit=True
+        )
+        for status, expected in (("ahead", 0), ("identical", 0), ("diverged", 1), ("behind", 1)):
+            paths: list[str] = []
+
+            class FakeClient:
+                def __init__(self, **kwargs) -> None:
+                    pass
+
+                def get_json(self, path, query):
+                    paths.append(path)
+                    return {"status": status}
+
+            with (
+                self.subTest(status=status),
+                patch.object(MODULE, "parse_args", return_value=args),
+                patch.object(MODULE, "GitHubClient", FakeClient),
+                patch.dict(os.environ, {"VECTA_READ_TOKEN": "fixture"}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(MODULE.main(), expected)
+                self.assertEqual(len(paths), 1)
+                self.assertIn("/compare/", paths[0])
+
 
 if __name__ == "__main__":
     unittest.main()

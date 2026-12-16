@@ -26,6 +26,13 @@ name: Build mypc production images
         description: >-
           Comma-separated subset of contract images to build; empty builds the
           full contract.
+      before_postsubmit:
+        type: boolean
+        required: false
+        default: false
+        description: >-
+          Build while Postsubmit still runs, so a later release finds the images
+          ready. The release itself still requires green evidence.
   workflow_call:
     inputs:
       source_sha:
@@ -214,6 +221,7 @@ jobs:
           --sha "$SOURCE_SHA"
           --branch "$SOURCE_BRANCH"
           --vecta-checkout vecta
+          ${{ inputs.before_postsubmit && '--before-postsubmit' || '' }}
         env:
           VECTA_READ_TOKEN: ${{ secrets.VECTA_READ_TOKEN }}
 
