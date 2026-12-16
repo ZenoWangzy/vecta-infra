@@ -14,17 +14,17 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
-          q() { timeout 120 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=110000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' -c "$1"; }
-          ms() { echo $(( $(date +%s%N) / 1000000 )); }
           {
-            echo "## notifications"; q "select to_char(created_at at time zone 'utc','MM-DD HH24:MI:SS.MS'), to_char(updated_at at time zone 'utc','HH24:MI:SS'), channel, status, trigger_meta->'scenarioPackNotification'->>'version' from proactive_outbox where trigger_meta ? 'scenarioPackNotification' and created_at > now() - interval '3 days' order by created_at desc limit 60"
-            echo "## settings"; q "select name, setting from pg_settings where name in ('log_lock_waits','log_min_duration_statement','deadlock_timeout','lock_timeout','statement_timeout','synchronous_commit','shared_preload_libraries','jit','max_connections')"
-            echo "## statements"; q "select calls, round(max_exec_time::numeric), round(mean_exec_time::numeric,1), left(regexp_replace(query,'\s+',' ','g'),160) from pg_stat_statements where max_exec_time > 4000 order by max_exec_time desc limit 20"
-            echo "## outbox triggers"; q "select tgname, left(pg_get_triggerdef(oid),160) from pg_trigger where tgrelid='proactive_outbox'::regclass and not tgisinternal"
-            echo "## postgres log"; docker logs --since 2026-12-16T10:22:50Z --until 2026-12-16T10:25:30Z openclaw-postgres 2>&1 | cut -c1-200 | head -60
-            docker logs --since 2026-12-16T10:23:00Z --until 2026-12-16T10:25:16Z openclaw-fleet-gateway > "$out.log" 2>&1
-            echo "## gateway warnings"; grep -E '"level":(40|50)' "$out.log" | grep -oE '"time":[0-9]+|"msg":"[^"]{0,90}' | paste -sd' ' | sed 's/ "time"/\n"time"/g' | head -40
-            echo "## slow requests"; grep -oE '"responseTime":[0-9.]+' "$out.log" | cut -d: -f2 | sort -rn | head -12 | paste -sd' '
-            rm -f -- "$out.log"
+            echo "## containers"; docker ps -a --format '{{.Names}}|{{.Status}}|{{.Image}}' | grep -E '^(vecta-shard|openclaw-|fruit-v4|vecta-fruit)' | cut -c1-170
+            echo "## shards"
+            for c in $(docker ps -a --format '{{.Names}}' | grep '^vecta-shard-'); do
+              docker inspect -f '{{.Name}} run={{.State.Running}} restarting={{.State.Restarting}} exit={{.State.ExitCode}} started={{.State.StartedAt}} finished={{.State.FinishedAt}} restarts={{.RestartCount}} health={{if .State.Health}}{{.State.Health.Status}}{{end}}' "$c"
+              docker exec "$c" sh -c 'n=0; b=0; h=0; s=0; z=0; for d in /data/vecta/hermes/profiles/*/; do n=$((n+1)); H=0; S=0; [ -f "$d/plugins/fruit-v4-workbench-hooks/__init__.py" ] && H=1; [ -f "$d/skills/managed/fruit-v4-workbench/SKILL.md" ] && S=1; case $H$S in 11) b=$((b+1));; 10) h=$((h+1));; 01) s=$((s+1));; 00) z=$((z+1));; esac; done; echo "profiles=$n both=$b hook_only=$h skill_only=$s none=$z"'
+            done
+            c=$(docker ps --format '{{.Names}}' | grep '^vecta-shard-t-f635af91' | head -1)
+            echo "## one profile $c"
+            docker exec "$c" sh -c 'd=$(ls -d /data/vecta/hermes/profiles/*/ | head -1); ls -la --time-style=full-iso "$d/plugins" "$d/plugins/fruit-v4-workbench-hooks" "$d/skills/managed" "$d/skills/managed/fruit-v4-workbench" 2>&1 | cut -c1-160 | head -60'
+            echo "## shard log"; docker logs --since 2026-12-16T11:20:00Z "$c" 2>&1 | cut -c1-200 | grep -vi '@' | tail -40
+            echo "## markers"; for f in "$HOME"/.vecta-agent/mypc-release/*pending*.json; do echo "$f"; stat -c '%y' "$f"; head -c 600 "$f"; echo; done
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
