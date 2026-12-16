@@ -434,7 +434,9 @@ jobs:
             printf -- '- Dispatcher: `%s`\n' "$DISPATCH_ACTOR"
             printf -- '- Workflow run: %s/%s/actions/runs/%s\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             printf 'Confirmed migration paths:\n'
-            jq -r '.migrations[]' "$record_file" | sed 's/^/- `&`/'
+            if [ -f "$record_file" ]; then
+              jq -r --arg sha "$SOURCE_SHA" 'select(.commit == $sha) | .migrations[]' "$record_file" | sed 's/^/- `&`/'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare authenticated acceptance credentials
