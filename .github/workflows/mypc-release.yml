@@ -356,49 +356,64 @@ jobs:
           SOURCE_BRANCH: main
           VECTA_READ_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
 
-      - name: Prepare unscoped Fruit workbench publisher
-        if: inputs.scoped_manifest == ''
-        run: bash scripts/prepare-scoped-fruit-publisher.sh "$PWD/vecta"
-
-      - name: Read the selected Vecta engine pin
-        id: engine-pin
-        run: |
-          set -euo pipefail
-          engine_sha="$(jq -er '.engine | select(test("^[0-9a-f]{40}$"))' vecta/.zenoforge/build.json)"
-          echo "sha=$engine_sha" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout pinned Zenoforge engine source
+      - name: Prepare release tools and pinned Vecta engine pack
         env:
-          ENGINE_SHA: ${{ steps.engine-pin.outputs.sha }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
           FETCH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rm -rf -- "$GITHUB_WORKSPACE/zenoforge"
-          bash scripts/resilient-fetch.sh https://github.com/ZenoWangzy/zenoforge "$ENGINE_SHA" "$GITHUB_WORKSPACE/zenoforge" /home/github-runner/.cache/zenoforge.git
-
-      - name: Build the pinned Vecta engine pack
-        env:
-          PINNED_ENGINE_SHA: ${{ steps.engine-pin.outputs.sha }}
-          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          engine_sha="$PINNED_ENGINE_SHA"
-          ENGINE_SYNC_STATE_DIR="$AGENT_HOME/engine-sync" \
-          ZF_LOCAL_CLONE="$GITHUB_WORKSPACE/zenoforge" \
-          ZF_URL=https://github.com/ZenoWangzy/zenoforge \
-          VECTA_DIR="$GITHUB_WORKSPACE/vecta" \
-          ZF_TARGET_CHECKOUT="$GITHUB_WORKSPACE/vecta" \
-            bash vecta/.zenoforge/build/engine-sync.sh --build "$engine_sha" \
-              "$SOURCE_SHA" --out "$AGENT_HOME/engine-versions"
-          # Same id engine-sync.sh names the dir with (and its converge computes): engine12-pack12-review12-advisor12.
-          vecta_rev() { git -C "$GITHUB_WORKSPACE/vecta" rev-parse --verify --short=12 "$SOURCE_SHA:$1"; }
-          version_id="${engine_sha:0:12}-$(vecta_rev .zenoforge/build/pack)-$(vecta_rev .agents/skills/vecta-code-review)-$(vecta_rev .agents/skills/web-advisor-provider)"
-          version_dir="$AGENT_HOME/engine-versions/$version_id"
-          [[ -r "$version_dir/engine/lib.sh" ]] || {
-            echo "pinned Vecta engine pack $version_id was not produced" >&2
-            exit 1
+          engine_sha="$(jq -er '.engine | select(test("^[0-9a-f]{40}$"))' vecta/.zenoforge/build.json)"
+          run_timed() {
+            local phase=$1 started status=0
+            shift
+            started="$(date +%s)"
+            "$@" || status=$?
+            printf 'RELEASE-PREP step=%s seconds=%s rc=%s\n' "$phase" "$(( $(date +%s) - started ))" "$status"
+            return "$status"
           }
-          echo "ZF_ENGINE_DIR=$version_dir/engine" >> "$GITHUB_ENV"
+          publisher_pid=""
+          publisher_log="$RUNNER_TEMP/fruit-publisher-preparation.log"
+          if [[ -z "$SCOPED_MANIFEST" ]]; then
+            run_timed fruit-publisher bash scripts/prepare-scoped-fruit-publisher.sh "$PWD/vecta" \
+              > "$publisher_log" 2>&1 &
+            publisher_pid=$!
+          fi
+          engine_status=0
+          (
+            set -euo pipefail
+            rm -rf -- "$GITHUB_WORKSPACE/zenoforge"
+            run_timed engine-fetch env FETCH_TOKEN="$FETCH_TOKEN" bash scripts/resilient-fetch.sh \
+              https://github.com/ZenoWangzy/zenoforge "$engine_sha" "$GITHUB_WORKSPACE/zenoforge" \
+              /home/github-runner/.cache/zenoforge.git
+            run_timed engine-pack env ENGINE_SYNC_STATE_DIR="$AGENT_HOME/engine-sync" \
+            ZF_LOCAL_CLONE="$GITHUB_WORKSPACE/zenoforge" \
+            ZF_URL=https://github.com/ZenoWangzy/zenoforge \
+            VECTA_DIR="$GITHUB_WORKSPACE/vecta" \
+            ZF_TARGET_CHECKOUT="$GITHUB_WORKSPACE/vecta" \
+              bash vecta/.zenoforge/build/engine-sync.sh --build "$engine_sha" \
+                "$SOURCE_SHA" --out "$AGENT_HOME/engine-versions"
+            vecta_rev() { git -C "$GITHUB_WORKSPACE/vecta" rev-parse --verify --short=12 "$SOURCE_SHA:$1"; }
+            version_id="${engine_sha:0:12}-$(vecta_rev .zenoforge/build/pack)-$(vecta_rev .agents/skills/vecta-code-review)-$(vecta_rev .agents/skills/web-advisor-provider)"
+            version_dir="$AGENT_HOME/engine-versions/$version_id"
+            [[ -r "$version_dir/engine/lib.sh" ]] || {
+              echo "pinned Vecta engine pack $version_id was not produced" >&2
+              exit 1
+            }
+            echo "ZF_ENGINE_DIR=$version_dir/engine" >> "$GITHUB_ENV"
+          ) || engine_status=$?
+          publisher_status=0
+          if [[ -n "$publisher_pid" ]]; then
+            if wait "$publisher_pid"; then
+              :
+            else
+              publisher_status=$?
+            fi
+            cat "$publisher_log"
+            rm -- "$publisher_log"
+          fi
+          [[ "$engine_status" -eq 0 ]] || exit "$engine_status"
+          [[ "$publisher_status" -eq 0 ]] || exit "$publisher_status"
 
       - name: Confirm unsafe migrations for selected candidate
         if: inputs.confirm_unsafe_migrations != ''

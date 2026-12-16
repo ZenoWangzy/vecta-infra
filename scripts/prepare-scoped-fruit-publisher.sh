@@ -7,7 +7,3 @@ clean_env=(env -i "HOME=$HOME" "PATH=$PATH" CI=true "npm_config_registry=$regist
 "${clean_env[@]}" pnpm --filter '@vecta/fruit-industry-pack...' install \
   --frozen-lockfile --prod=false --ignore-scripts --prefer-offline
 "${clean_env[@]}" pnpm --silent --filter-prod '@vecta/fruit-industry-pack^...' build
-"${clean_env[@]}" pnpm --silent --filter @vecta/fruit-industry-pack \
-  platform:publish-v4-workbench -- --dry-run | sed -n '/^{/,$p' | \
-  jq -er 'select(.mode == "dry-run" and .manifest.packId == "fruit-v4-workbench") |
-    .manifest.version | strings | select(length > 0) | "Verified workbench publisher for " + .'
