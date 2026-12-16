@@ -195,7 +195,7 @@ jobs:
             set +e
             python3 scripts/verify-vecta-postsubmit.py \
               --repo ZenoWangzy/vecta --sha "$SOURCE_SHA" --branch main \
-              --vecta-checkout vecta --wait-seconds 600 --poll-seconds 15 \
+              --vecta-checkout vecta --wait-seconds 600 --poll-seconds 15 --live-first \
               2>&1 | tee "$log"
             rc=${PIPESTATUS[0]}
             set -e

@@ -552,7 +552,9 @@ def verify(
     return EvidenceResult(run_id, job_id, ancestor_sha)
 
 
-def verify_with_wait(*, wait_seconds: int, poll_seconds: int, **kwargs: Any) -> EvidenceResult:
+def verify_with_wait(
+    *, wait_seconds: int, poll_seconds: int, live_first: bool = False, **kwargs: Any
+) -> EvidenceResult | None:
     if wait_seconds < 0 or poll_seconds <= 0:
         raise EvidenceError("wait_seconds must be non-negative and poll_seconds must be positive")
     deadline = time.monotonic() + wait_seconds
@@ -560,6 +562,8 @@ def verify_with_wait(*, wait_seconds: int, poll_seconds: int, **kwargs: Any) -> 
         try:
             return verify(**kwargs)
         except EvidencePending as error:
+            if live_first and not isinstance(error, EvidenceMissing):
+                return None
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise EvidenceTimeout(f"timed out waiting for {error}") from error
@@ -600,6 +604,14 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Image prebuild only: require --sha to be on main and do not wait for "
             "Postsubmit. A release checks the evidence itself before it deploys."
+        ),
+    )
+    parser.add_argument(
+        "--live-first",
+        action="store_true",
+        help=(
+            "Do not wait for a Postsubmit run that is still in progress. A run that "
+            "already failed still stops the release."
         ),
     )
     return parser.parse_args()
@@ -680,6 +692,7 @@ def main() -> int:
             vecta_root=Path(args.vecta_checkout) if args.vecta_checkout else None,
             wait_seconds=getattr(args, "wait_seconds", 600),
             poll_seconds=getattr(args, "poll_seconds", 15),
+            live_first=getattr(args, "live_first", False),
         )
     except EvidenceTimeout as error:
         print(f"postsubmit evidence wait timed out: {error}", file=sys.stderr)
@@ -687,6 +700,9 @@ def main() -> int:
     except EvidenceError as error:
         print(f"postsubmit evidence rejected: {error}", file=sys.stderr)
         return 1
+    if result is None:
+        print(f"release goes ahead of {POSTSUBMIT_JOB_NAME}: its run for {sha} is not finished")
+        return 0
     if result.sha != sha:
         print(
             f"postsubmit evidence verified via ancestor {result.sha} "

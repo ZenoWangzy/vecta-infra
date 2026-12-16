@@ -735,6 +735,21 @@ class PostsubmitEvidenceWaitTests(unittest.TestCase):
         self.assertEqual(calls, 2)
         self.assertIn(f"waiting for Postsubmit validate job for SHA {SHA}", status_output.getvalue())
 
+    def test_live_first_goes_ahead_of_an_unfinished_run_but_not_of_a_missing_or_red_one(self) -> None:
+        def outcome(error):
+            with (
+                patch.object(MODULE, "verify", side_effect=error),
+                patch.object(MODULE.time, "sleep"),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                return MODULE.verify_with_wait(wait_seconds=0, poll_seconds=1, live_first=True)
+
+        self.assertIsNone(outcome(MODULE.EvidencePending("running")))
+        with self.assertRaises(MODULE.EvidenceTimeout):
+            outcome(MODULE.EvidenceMissing("no run"))
+        with self.assertRaises(MODULE.EvidenceRejected):
+            outcome(MODULE.EvidenceRejected("failed"))
+
     def test_pending_evidence_times_out_naming_the_missing_job(self) -> None:
         calls = 0
         now = [0.0]
