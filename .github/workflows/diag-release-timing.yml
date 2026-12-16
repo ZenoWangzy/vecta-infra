@@ -14,13 +14,12 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
-          echo "0730c6158b981ba0d2b42f23f7d5a51023fac6665817cba03b88a5109cefdf4d  /var/tmp/zf-prod-errors-readonly.sh" | sha256sum -c - || exit 1
-          for n in 1 2 3; do
-            raw="/var/tmp/zf-perr-$n.txt"; : > "$raw"; setfacl -m u:zfworker:r "$raw"
-            s=$(date +%s%N)
-            { printf 'ZF_NIGHT_CONFIG_JSON=%q\nexport ZF_NIGHT_CONFIG_JSON\n' "$(cat /var/tmp/zf-night-min.json)"; cat /var/tmp/zf-prod-errors-readonly.sh; } | timeout 12 bash -s > "$raw" 2>> "$out"; rc=$?
-            echo "run=$n rc=$rc ms=$(( ($(date +%s%N)-s)/1000000 )) lines=$(wc -l < "$raw") $(grep -aoE '^__[A-Z_]+__' "$raw" | sort | uniq -c | tr -s ' ' | paste -sd';')" >> "$out"
-            grep -a '^__PROD_ERRORS_TRUNCATED__\|^__PROD_ERRORS_READ_FAILED__' "$raw" | head -20 >> "$out"
-            [ "$n" = 3 ] || sleep 8
-          done
+          rm -f -- /var/tmp/zf-perr-1.txt /var/tmp/zf-perr-2.txt /var/tmp/zf-perr-3.txt
+          {
+            date -u +%T
+            for c in openclaw-fleet-gateway openclaw-channel-gateway openclaw-webui-proxy fruit-v4-isolated-uat vecta-fruit-industry-pack-canary $(docker ps -a --format '{{.Names}}' | grep '^vecta-shard-'); do docker inspect -f '{{.Name}} run={{.State.Running}} started={{.State.StartedAt}} {{with index .State "Health"}}{{.Status}}{{end}} {{ index .Config.Labels "org.opencontainers.image.revision" }}' "$c" | cut -c1-140; done
+            echo "## proxy 5xx per minute"; docker logs --since 15m openclaw-webui-proxy 2>&1 | grep -aE '" 5[0-9][0-9] ' | grep -oE '[0-9]{2}/[A-Za-z]{3}/[0-9]{4}:[0-9]{2}:[0-9]{2}|" 5[0-9][0-9] ' | paste - - | sort | uniq -c | tail -20
+            echo "## gateway 5xx"; docker logs --since 15m openclaw-fleet-gateway 2>&1 | grep -aoE '"statusCode":5[0-9][0-9]' | sort | uniq -c
+            echo "## health"; docker exec openclaw-webui-proxy sh -c 'wget -qO- -T 5 http://openclaw-fleet-gateway:3000/healthz 2>&1 | head -c 200'
+          } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
