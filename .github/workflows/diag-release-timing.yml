@@ -16,8 +16,8 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
             date -u +%FT%TZ
-            q="$(echo c2VsZWN0IHRvX2NoYXIoZGF0ZV90cnVuYygnbWludXRlJyxzdGFydGVkX2F0IGF0IHRpbWUgem9uZSAnVVRDJyksJ0hIMjQ6TUknKSBtLCBjb3VudCgqKSBmaWx0ZXIgKHdoZXJlIGVtcGxveWVlX2lkIGxpa2UgJ3N0ZXZlbnlhbmdAJScpIGRlbW8sIGNvdW50KCopIGZpbHRlciAod2hlcmUgZW1wbG95ZWVfaWQgbm90IGxpa2UgJ3N0ZXZlbnlhbmdAJScpIG90aGVyLCBjb3VudChkaXN0aW5jdCBlbXBsb3llZV9pZCkgZmlsdGVyICh3aGVyZSBlbXBsb3llZV9pZCBub3QgbGlrZSAnc3RldmVueWFuZ0AlJykgb3RoZXJzIGZyb20gdHJhY2VfZXZlbnRzIHdoZXJlIHN0YXJ0ZWRfYXQgPj0gJzIwMjYtMTItMTZUMTM6NDQ6MDBaJyBhbmQgc3RhcnRlZF9hdCA8ICcyMDI2LTEyLTE2VDE0OjEwOjAwWicgZ3JvdXAgYnkgMSBvcmRlciBieSAx | base64 -d)"
-            timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' -c "$q"
-            timeout 60 docker logs --since 2026-12-16T14:02:00Z openclaw-fleet-gateway 2>&1 | grep -c '"statusCode":429'
+            f="$HOME/.vecta-agent/mypc-release/fruit-v4-workbench-publication-pending.json"
+            ls -l --time-style=full-iso "$f"; jq -c . "$f"
+            ls -lt --time-style=full-iso "$HOME/.vecta-agent/mypc-release/" | head -14
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
