@@ -15,10 +15,13 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            c=$(docker ps --format '{{.Names}}' | grep '^vecta-shard-t-f635af91' | head -1)
-            echo "## times"
-            docker exec "$c" sh -c 'for d in /data/vecta/hermes/profiles/*/; do for f in plugins/fruit-v4-workbench-hooks plugins/fruit-v4-workbench-hooks/__init__.py skills/managed skills/managed/fruit-v4-workbench skills/managed/fruit-v4-workbench/SKILL.md; do [ -e "$d$f" ] && stat -c "%y %z %s %F $f" "$d$f"; done; done' | cut -c1-19,36-56,71-200 | sort | uniq -c | sort -k2 | tail -90
-            echo "## managed dirs"; docker exec "$c" sh -c 'd=$(ls -d /data/vecta/hermes/profiles/emp-2a220fb13bd1ee4f); ls -la --time-style=full-iso "$d/skills/managed" "$d/skills" | cut -c1-150 | head -60'
-            echo "## release logs"; ls -la --time-style=full-iso "$HOME/.vecta-agent/mypc-release/logs" | tail -12 | cut -c30-200
+            echo "## roots"; docker exec openclaw-fleet-gateway printenv INDUSTRY_PACK_RUNTIME_ROOTS
+            echo "## compose"; docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}} {{index .Config.Labels "com.docker.compose.project.environment_file"}}' openclaw-fleet-gateway
+            echo "## keys"; docker exec openclaw-fleet-gateway printenv | cut -d= -f1 | grep -E 'FRUIT|INDUSTRY' | sort
+            for k in FRUIT_PACK_MCP_URL FRUIT_V4_PACK_MCP_URL FRUIT_PACK_HOST_ROOT; do echo "$k=$(docker exec openclaw-fleet-gateway printenv $k)"; done
+            echo "## model paths"; for c in vecta-fruit-industry-pack-canary fruit-v4-isolated-uat; do echo "$c $(docker exec $c printenv FRUIT_MODEL_PATH)"; done
+            echo "## new image roots"; docker run --rm --network none --entrypoint sh 127.0.0.1:8082/fleet-gateway:647fd6b9db7a687fe5fc723181faacac26be0226 -c 'ls -d /app/industry-packs/*; ls /app/industry-packs/*/runtime/vecta'
+            echo "## mounts"; docker inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}}{{println}}{{end}}' openclaw-fleet-gateway | grep -i -E 'fruit|industry'
+            echo "## ledger"; docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' -c "select p.pack_key, p.status, p.version, i.status, count(*) from scenario_packs p left join tenant_scenario_pack_installs i on i.scenario_pack_id=p.id where p.pack_key like 'fruit%' group by 1,2,3,4 order by 1,3"
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
