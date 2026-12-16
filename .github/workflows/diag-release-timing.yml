@@ -16,15 +16,11 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
             date -u +%FT%TZ
-            docker ps --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -E 'gateway|webui|admin|shard|fruit|litellm' | sed -E 's/@sha256:([0-9a-f]{12})[0-9a-f]*/@\1/' | sort
-            docker inspect openclaw-open-webui --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}'
-            docker inspect openclaw-fleet-gateway --format '{{.State.StartedAt}} {{range .Mounts}}{{if eq .Destination "/app/templates"}}{{.Source}} rw={{.RW}}{{end}}{{end}}'
-            timeout 30 docker exec openclaw-fleet-gateway sh -c 'ls /app/templates | head; find /app/templates -type f | wc -l'
-            ls -l "$HOME/.vecta-agent/mypc-release/" | grep -E 'pending|completed' | awk '{print $5,$9}'
-            s=$(docker ps --format '{{.Names}}' | grep shard | head -1); timeout 30 docker exec "$s" sh -c 'find / -name "*tool-manifest*" -not -path "/proc/*" 2>/dev/null | head -5; f=$(find / -name "*tool-manifest*.json" -not -path "/proc/*" 2>/dev/null | head -1); [ -n "$f" ] && grep -c browser_navigate "$f"'
-            echo aW1wb3J0IHN5cyxqc29uLGNvbGxlY3Rpb25zCmM9Y29sbGVjdGlvbnMuQ291bnRlcigpO2I9Y29sbGVjdGlvbnMuQ291bnRlcigpCmZvciBsIGluIHN5cy5zdGRpbjoKICAgIHA9bC5zcGxpdCgnIicpCiAgICBpZiBsZW4ocCk8MzogY29udGludWUKICAgIHM9cFsyXS5zcGxpdCgpCiAgICBpZiBub3QgczogY29udGludWUKICAgIHQ9bFtsLmZpbmQoJ1snKSsxOmwuZmluZCgnXScpXQogICAgaWYgc1swXS5zdGFydHN3aXRoKCc1Jyk6IGJbdFsxMjoxN11dKz0xCiAgICBjW3NbMF1bOjFdXSs9MQpwcmludCgnc3RhdHVzJyxkaWN0KGMpKTsgcHJpbnQoJzV4eCBwZXIgbWluJyxzb3J0ZWQoYi5pdGVtcygpKSkK | base64 -d > "$RUNNER_TEMP/p5.py"
-            timeout 60 docker logs --since 2026-12-16T14:30:00Z openclaw-webui-proxy 2>/dev/null | python3 "$RUNNER_TEMP/p5.py"
-            timeout 60 docker logs --since 2026-12-16T14:34:00Z openclaw-fleet-gateway 2>&1 | grep -c '"statusCode":429'
-            timeout 60 docker logs --since 2026-12-16T14:34:30Z openclaw-fleet-gateway 2>&1 | grep -c '"level":50'
+            echo aW1wb3J0IHN5cyxqc29uLGNvbGxlY3Rpb25zLHJlCmM9Y29sbGVjdGlvbnMuQ291bnRlcigpO2U9Y29sbGVjdGlvbnMuQ291bnRlcigpO3JvbGw9W10KZm9yIGwgaW4gc3lzLnN0ZGluOgogICAgdHJ5OiBqPWpzb24ubG9hZHMobCkKICAgIGV4Y2VwdCBFeGNlcHRpb246IGNvbnRpbnVlCiAgICBzPShqLmdldCgncmVzJykgb3Ige30pLmdldCgnc3RhdHVzQ29kZScpCiAgICBpZiBzOiBjW3NdKz0xCiAgICBpZiBqLmdldCgnbGV2ZWwnLDApPj01MDogZVtyZS5zdWIocidbMC05YS1mLV17MTIsfScsJzxpZD4nLHN0cihqLmdldCgnbXNnJykpKVs6MTEwXV0rPTEKICAgIHQ9ai5nZXQoJ3RpbWUnLDApLy8xMDAwJTg2NDAwOyBtPXN0cihqLmdldCgnbXNnJykpCiAgICBpZiA1MjUxNzw9dDw9NTI2OTQgYW5kIHJlLnNlYXJjaChyJ3NoYXJkfGRyYWlufHNtb2tlfGJhY2t1cHxyb2xsJyxtLHJlLkkpIGFuZCBub3QgcmUuc2VhcmNoKCd0cmFjZScsbSk6IHJvbGwuYXBwZW5kKCgnJTAyZDolMDJkOiUwMmQnJSh0Ly8zNjAwLHQlMzYwMC8vNjAsdCU2MCkscmUuc3ViKHInW14gXStAW14gXSsnLCc8bWFpbD4nLG0pWzoxMTBdLHN0cihqLmdldCgnc2hhcmRJZCcpIG9yIGouZ2V0KCdjb250YWluZXInKSBvciAnJylbOjMwXSkpCnByaW50KCdzdGF0dXMnLHNvcnRlZChjLml0ZW1zKCkpKTsgcHJpbnQoJ2Vycm9ycycsKmUubW9zdF9jb21tb24oMTApLHNlcD0nXG4gJykKcHJpbnQoJ3JvbGwnLGxlbihyb2xsKSwqcm9sbFs6NDVdLHNlcD0nXG4gJykK | base64 -d > "$RUNNER_TEMP/p6.py"
+            timeout 90 docker logs --since 2026-12-16T14:34:30Z openclaw-fleet-gateway 2>&1 | python3 "$RUNNER_TEMP/p6.py"
+            s=vecta-shard-t-f635af91-8df8475b
+            docker inspect "$s" --format '{{.Created}} {{.State.StartedAt}} {{range .State.Health.Log}}{{.Start}} {{.ExitCode}} {{end}}' | cut -c1-200
+            timeout 60 docker logs --timestamps --since 2026-12-16T14:35:15Z --until 2026-12-16T14:37:15Z "$s" 2>&1 | cut -c12-150 | awk 'NR%12==1' | sed -E 's/[^[:space:]]+@[^[:space:]]+/<mail>/g' | head -30
+            timeout 20 docker exec "$s" sh -c 'f=$(ls /data/vecta/hermes/profiles/*/vecta-tool-manifest.json | head -1); head -c 700 "$f"'
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
