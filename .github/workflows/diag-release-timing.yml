@@ -14,12 +14,18 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
-          rm -f -- /var/tmp/zf-perr-1.txt /var/tmp/zf-perr-2.txt /var/tmp/zf-perr-3.txt
+          g=openclaw-fleet-gateway
+          docker logs --since 9m $g > "$out.log" 2>&1
           {
             date -u +%T
-            for c in openclaw-fleet-gateway openclaw-channel-gateway openclaw-webui-proxy fruit-v4-isolated-uat vecta-fruit-industry-pack-canary $(docker ps -a --format '{{.Names}}' | grep '^vecta-shard-'); do docker inspect -f '{{.Name}} run={{.State.Running}} started={{.State.StartedAt}} {{with index .State "Health"}}{{.Status}}{{end}} {{ index .Config.Labels "org.opencontainers.image.revision" }}' "$c" | cut -c1-140; done
-            echo "## proxy 5xx per minute"; docker logs --since 15m openclaw-webui-proxy 2>&1 | grep -aE '" 5[0-9][0-9] ' | grep -oE '[0-9]{2}/[A-Za-z]{3}/[0-9]{4}:[0-9]{2}:[0-9]{2}|" 5[0-9][0-9] ' | paste - - | sort | uniq -c | tail -20
-            echo "## gateway 5xx"; docker logs --since 15m openclaw-fleet-gateway 2>&1 | grep -aoE '"statusCode":5[0-9][0-9]' | sort | uniq -c
-            echo "## health"; docker exec openclaw-webui-proxy sh -c 'wget -qO- -T 5 http://openclaw-fleet-gateway:3000/healthz 2>&1 | head -c 200'
+            docker inspect -f '{{json .State.Health}}' $g | cut -c1-1500
+            docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' $g openclaw-postgres
+            echo "## levels"; grep -aoE '"level":(40|50|60)' "$out.log" | sort | uniq -c
+            echo "## messages"; grep -aE '"level":(50|60)' "$out.log" | grep -aoE '"msg":"[^"]{0,160}' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<mail>/g; s/[0-9a-f]{8}-[0-9a-f-]{27}/<id>/g; s/emp-[0-9a-f]+/<emp>/g' | sort | uniq -c | sort -rn | head -14
+            echo "## errors"; grep -aE '"level":(50|60)' "$out.log" | grep -aoE '"(message|code|type)":"[^"]{0,140}' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<mail>/g; s/[0-9a-f]{8}-[0-9a-f-]{27}/<id>/g' | sort | uniq -c | sort -rn | head -14
+            echo "## last lines"; tail -5 "$out.log" | cut -c1-260 | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<mail>/g'
+            echo "## db activity"; docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=20000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' -c "select state, wait_event_type, wait_event, count(*), max(round(extract(epoch from now()-query_start))) from pg_stat_activity where datname='openclaw_poc' group by 1,2,3 order by 4 desc limit 12"
+            docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=20000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' -c "select pid, state, wait_event, round(extract(epoch from now()-query_start)), left(regexp_replace(query,'\s+',' ','g'),170) from pg_stat_activity where datname='openclaw_poc' and state<>'idle' order by 4 desc limit 10"
           } >> "$out" 2>&1
+          rm -f -- "$out.log"
           echo "lines $(wc -l < "$out")"
