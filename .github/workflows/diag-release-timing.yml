@@ -14,26 +14,18 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
-          csv="/var/tmp/zf-trace-$GITHUB_RUN_ID.csv"
-          : > "$csv"; setfacl -m u:zfworker:r "$csv"
           p() { timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -q -U openclaw_poc -d "$1" -At -F '|' -v ids="$(cat /var/tmp/zf-trace-ids.txt)"; }
-          p openclaw_poc > "$csv" 2>> "$out" <<'SQL'
-          COPY (SELECT id, to_char(started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS started_at, trace_id, parent_span_id, span_id, attempt_id, service, span, event, status, duration_ms, employee_id, channel, model, provider, prompt_tokens, completion_tokens, total_tokens, system_tokens, history_tokens, tool_result_tokens, attachment_tokens, request_bytes, response_bytes, message_count, chunk_count, retry_count, error_hash, metadata_json FROM trace_events WHERE created_at >= '2026-12-16 10:00:00+00' AND employee_id = ANY(string_to_array(:'ids', ',')) ORDER BY id) TO STDOUT WITH CSV HEADER;
-          SQL
           {
-            echo "## spans 12-14 21:27-21:39"; p openclaw_poc <<'SQL'
-          select span, channel, status, count(*) from trace_events where started_at >= '2026-12-14 21:27+00' and started_at < '2026-12-14 21:39+00' group by 1,2,3 order by 4 desc limit 60;
+            for d in litellm_gateway litellm; do echo "## $d"; p $d <<'SQL'
+          select table_name, string_agg(column_name||':'||data_type, ',' order by ordinal_position) from information_schema.columns where table_name ilike '%spendlogs' group by 1;
+          select count(*), min("startTime"), max("startTime") from "LiteLLM_SpendLogs" where "startTime" >= '2026-12-16 10:00';
+          select k, count(*) from (select jsonb_object_keys(metadata::jsonb) k from "LiteLLM_SpendLogs" where "startTime" >= '2026-12-16 10:00' limit 4000) s group by 1 order by 2 desc limit 60;
+          select metadata::jsonb->'usage_object' from "LiteLLM_SpendLogs" where "startTime" >= '2026-12-16 10:00' and prompt_tokens > 0 limit 2;
+          select model, model_group, custom_llm_provider, count(*), sum(prompt_tokens) from "LiteLLM_SpendLogs" where "startTime" >= '2026-12-16 10:00' group by 1,2,3 order by 4 desc limit 12;
           SQL
-            echo "## spans by day"; p openclaw_poc <<'SQL'
-          select to_char(started_at at time zone 'utc','MM-DD') d, span, coalesce(channel,'-'), count(*) from trace_events where started_at >= '2026-12-12' and (span ilike '%litellm%' or span ilike '%webui%' or span ilike '%turn%' or span ilike '%chat%') group by 1,2,3 order by 1,4 desc limit 80;
-          SQL
-            echo "## databases"; docker exec -i openclaw-postgres psql -X -U openclaw_poc -d postgres -At -c "select datname from pg_database"
-            for c in openclaw-litellm openclaw-fruit-litellm; do echo "$c $(docker exec "$c" printenv DATABASE_URL | sed -E 's#.*@##; s#\?.*##')"; done
-            echo "## llm tables"; p openclaw_poc <<'SQL'
-          select table_schema||'.'||table_name, count(*) from information_schema.columns where table_name ilike '%spend%' or table_name ilike '%litellm%' or table_name ilike '%llm%' or table_name ilike '%model_call%' group by 1 order by 1 limit 40;
-          SQL
-            echo "## sample metadata keys"; p openclaw_poc <<'SQL'
-          select span, string_agg(distinct k, ',') from trace_events, lateral jsonb_object_keys(case when jsonb_typeof(metadata_json::jsonb)='object' then metadata_json::jsonb else '{}'::jsonb end) k where created_at >= '2026-12-16 10:00+00' group by 1 order by 1 limit 60;
+            done
+            echo "## trace llm sample"; p openclaw_poc <<'SQL'
+          select metadata_json::jsonb - 'base_url_host' from trace_events where span='hermes.litellm.chat' and status='ok' and created_at >= '2026-12-16 10:00+00' order by id desc limit 1;
           SQL
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
