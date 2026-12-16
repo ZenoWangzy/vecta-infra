@@ -6,24 +6,49 @@ permissions: {}
 jobs:
   diag:
     runs-on: [self-hosted, mypc, prod-build]
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - name: Collect numbers
         run: |
-          set +e -uo pipefail
+          set +x
+          set +e
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
-          : > "$out"; setfacl -m u:zfworker:r "$out"
-          csv="/var/tmp/zf-trace-$GITHUB_RUN_ID.csv"
-          : > "$csv"; setfacl -m u:zfworker:r "$csv"
-          p() { timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -q -U openclaw_poc -d "$1" -At -F '|' -v ids="$(cat /var/tmp/zf-trace-ids.txt)"; }
-          p openclaw_poc > "$csv" 2>> "$out" <<'SQL'
-          COPY (SELECT id, to_char(started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS started_at, trace_id, parent_span_id, span_id, attempt_id, service, span, event, status, duration_ms, employee_id, channel, model, provider, prompt_tokens, completion_tokens, total_tokens, system_tokens, history_tokens, tool_result_tokens, attachment_tokens, request_bytes, response_bytes, message_count, chunk_count, retry_count, error_hash, metadata_json FROM trace_events WHERE created_at >= '2026-12-16 10:00:00+00' AND employee_id = ANY(string_to_array(:'ids', ',')) ORDER BY id) TO STDOUT WITH CSV HEADER;
+          { : > "$out"; } >/dev/null 2>&1
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            setfacl -m u:zfworker:r "$out" >> "$out" 2>&1
+            rc=$?
+          fi
+          if [ "$rc" -eq 0 ]; then
+            timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -q -U openclaw_poc -d openclaw_poc -At -F '|' >> "$out" 2>&1 <<'SQL'
+          \set ON_ERROR_STOP on
+          \echo tenant_scenario_pack_installs_columns
+          SELECT table_schema, ordinal_position, column_name, data_type, is_nullable
+          FROM information_schema.columns
+          WHERE table_name = 'tenant_scenario_pack_installs'
+          ORDER BY table_schema, ordinal_position;
+          \echo fruit_installs
+          SELECT i.tenant_id, p.pack_key, i.install_scope, i.status, v.version, i.updated_at
+          FROM tenant_scenario_pack_installs AS i
+          JOIN scenario_packs AS p ON p.id = i.scenario_pack_id
+          LEFT JOIN scenario_pack_versions AS v ON v.id = i.installed_version_id
+          WHERE p.pack_key LIKE 'fruit%'
+          ORDER BY i.tenant_id, p.pack_key;
+          \echo newest_fruit_versions
+          SELECT p.pack_key, p.status, v.version, v.status, v.created_at
+          FROM scenario_pack_versions AS v
+          JOIN scenario_packs AS p ON p.id = v.scenario_pack_id
+          WHERE p.pack_key LIKE 'fruit%'
+          ORDER BY v.created_at DESC, v.id DESC
+          LIMIT 8;
           SQL
-          llm="/var/tmp/zf-llm-$GITHUB_RUN_ID.tsv"
-          : > "$llm"; setfacl -m u:zfworker:r "$llm"
-          p litellm_gateway > "$llm" 2>> "$out" <<'SQL'
-          COPY (SELECT to_char("startTime",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS started_at, request_id, session_id, prompt_tokens AS input_tokens, metadata::jsonb#>>'{usage_object,prompt_tokens_details,cached_tokens}' AS cached_input_tokens, completion_tokens AS output_tokens, metadata::jsonb#>>'{usage_object,completion_tokens_details,reasoning_tokens}' AS reasoning_tokens, round(extract(epoch from ("endTime"-"startTime"))*1000) AS duration_ms, model AS actual_model, model_group AS requested_model, status, metadata::jsonb->>'attempted_fallbacks' AS fallbacks, metadata::jsonb->>'attempted_retries' AS retries FROM "LiteLLM_SpendLogs" WHERE "startTime" >= '2026-12-16 10:00' ORDER BY "startTime") TO STDOUT WITH (FORMAT csv, HEADER, DELIMITER E'\t');
-          SQL
-          echo done >> "$out"
-          echo "lines $(wc -l < "$out")"
+            rc=$?
+          fi
+          lines=$(wc -l 2>/dev/null < "$out" | tr -d '[:space:]')
+          count_rc=$?
+          if [ "$count_rc" -ne 0 ]; then
+            lines=0
+          fi
+          printf 'lines %s\n' "$lines"
+          exit "$rc"
