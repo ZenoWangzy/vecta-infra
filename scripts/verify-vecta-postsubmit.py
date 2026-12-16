@@ -389,15 +389,9 @@ class GitHubClient:
         return payload
 
 
-def verify(
-    *,
-    repo: str,
-    sha: str,
-    branch: str,
-    token: str,
-    api_url: str,
-    vecta_root: Path | None = None,
-) -> EvidenceResult:
+def client_for_main_sha(
+    *, repo: str, sha: str, branch: str, token: str, api_url: str
+) -> GitHubClient:
     if not REPO_RE.fullmatch(repo):
         raise EvidenceError("repo must be owner/name")
     if not SHA_RE.fullmatch(sha):
@@ -419,6 +413,21 @@ def verify(
         raise EvidenceError(
             f"{sha} is not on {branch} (compare status={on_main.get('status')!r})"
         )
+    return client
+
+
+def verify(
+    *,
+    repo: str,
+    sha: str,
+    branch: str,
+    token: str,
+    api_url: str,
+    vecta_root: Path | None = None,
+) -> EvidenceResult:
+    client = client_for_main_sha(
+        repo=repo, sha=sha, branch=branch, token=token, api_url=api_url
+    )
 
     def runs_for(candidate_sha: str) -> list[dict[str, Any]]:
         # head_sha filters server-side to the runs for this exact commit. Without
@@ -585,6 +594,14 @@ def parse_args() -> argparse.Namespace:
             "has none. Omit to require exact-SHA evidence only."
         ),
     )
+    parser.add_argument(
+        "--before-postsubmit",
+        action="store_true",
+        help=(
+            "Image prebuild only: require --sha to be on main and do not wait for "
+            "Postsubmit. A release checks the evidence itself before it deploys."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -648,6 +665,12 @@ def main() -> int:
         sha = getattr(args, "sha", None)
         if not isinstance(sha, str) or not sha:
             raise EvidenceError("either --sha or --candidate-shas is required")
+        if getattr(args, "before_postsubmit", False):
+            client_for_main_sha(
+                repo=args.repo, sha=sha, branch=args.branch, token=token, api_url=api_url
+            )
+            print(f"prebuild without postsubmit evidence: {sha} is on {args.branch}")
+            return 0
         result = verify_with_wait(
             repo=args.repo,
             sha=sha,
