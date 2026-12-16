@@ -15,10 +15,10 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            date -u +%FT%TZ
-            docker inspect -f 'before mem={{.HostConfig.Memory}} swap={{.HostConfig.MemorySwap}} started={{.State.StartedAt}}' openclaw-open-webui
-            free -m | sed -n 2,3p
-            docker update --memory 6g --memory-swap 8g openclaw-open-webui
-            docker inspect -f 'after mem={{.HostConfig.Memory}} swap={{.HostConfig.MemorySwap}} started={{.State.StartedAt}} health={{.State.Health.Status}}' openclaw-open-webui
+            for c in fruit-v4-isolated-uat vecta-fruit-industry-pack-canary; do echo "== $c"
+            docker logs --timestamps --since 2026-12-16T13:30:10Z --until 2026-12-16T13:31:12Z $c 2>&1 | grep -iE 'error|timeout|code|    at |DocumentTrail|duration|canceling' | cut -c1-420 | head -60
+            echo "-- daily"; docker logs --timestamps --since 2026-12-16T13:33:15Z --until 2026-12-16T13:33:55Z $c 2>&1 | grep -iE 'error|slow|timeout|DailySheet|duration' | cut -c1-420 | head -20
+            done
+            for c in $(docker ps --format '{{.Names}}' | grep -iE 'postgres|pg' | head -3); do echo "== $c"; docker logs --timestamps --since 2026-12-16T13:30:10Z --until 2026-12-16T13:33:55Z $c 2>&1 | grep -iE 'ERROR|canceling|duration|CONTEXT' | cut -c1-260 | head -20; done
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
