@@ -16,8 +16,11 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
             date -u +%FT%TZ
-            f="$HOME/.vecta-agent/mypc-release/fruit-v4-workbench-publication-pending.json"
-            ls -l --time-style=full-iso "$f"; jq -c . "$f"
-            ls -lt --time-style=full-iso "$HOME/.vecta-agent/mypc-release/" | head -14
+            d="$HOME/.vecta-agent/mypc-release"; s=5b8cd645f702baf5b6f2d4f02988b9db6a69077e
+            jq -c '{runId, n:(.advancedInstalls|length?), keys:keys}' "$d/fruit-v4-workbench-install-advances-$s.json"
+            wc -l < "$d/fruit-v4-workbench-refresh-owners-$s.tsv"; cut -f2- "$d/fruit-v4-workbench-refresh-owners-$s.tsv" | sed -E 's/[^[:space:]]+@[^[:space:]]+/<mail>/g' | sort | uniq -c | head -5
+            cat "$d/fruit-hook-refresh-pending.json"; cat "$d/pending-release-batch-$s"; echo
+            grep -hE 'workbench|publication' "$d"/logs/*5b8cd645* 2>/dev/null | sed -E 's/[^[:space:]]+@[^[:space:]]+/<mail>/g' | cut -c1-300 | tail -20
+            ls -t "$d/logs" | head -8
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
