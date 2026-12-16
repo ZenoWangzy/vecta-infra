@@ -10,9 +10,10 @@ jobs:
     steps:
       - name: Collect numbers
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
+          : > "$out"; setfacl -m u:zfworker:r "$out"
           q() { timeout 60 docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=50000' openclaw-postgres psql -U openclaw_poc -d "$1" -At -F '|' -c "$2"; }
           {
             echo "## databases"
@@ -39,5 +40,4 @@ jobs:
             echo "## notification"; grep -iE 'scenario-pack|notification enqueue' "$out.log" | cut -c1-400 | head -20
             rm -f -- "$out.log"
           } > "$out" 2>&1
-          setfacl -m u:zfworker:r "$out"
           echo "lines $(wc -l < "$out")"
