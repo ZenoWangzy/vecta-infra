@@ -21,6 +21,14 @@ name: Release Vecta on mypc
           - release
           - hotfix
         description: Release mode recorded in the production Deployment
+      fruit_cutover:
+        type: choice
+        required: false
+        default: run
+        options:
+          - run
+          - skip
+        description: Whether to run the Fruit single-pack tenant cutover after a matching release
       services:
         type: string
         required: false
@@ -427,6 +435,7 @@ jobs:
           RELEASE_SERVICES: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}
           SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
           DRY_RUN: ${{ inputs.dry_run }}
+          FRUIT_SINGLE_PACK_CUTOVER: ${{ inputs.fruit_cutover }}
           DEPLOY_HOST: root@127.0.0.1
           REPO_DIR: ${{ github.workspace }}/vecta
           DISPATCH_ACTOR: ${{ github.actor }}
@@ -478,6 +487,7 @@ jobs:
           RELEASE_SERVICES: ${{ inputs.scoped_manifest != '' && inputs.services || needs.validate.outputs.services }}
           SCOPED_MANIFEST: ${{ inputs.scoped_manifest }}
           DRY_RUN: ${{ inputs.dry_run }}
+          FRUIT_SINGLE_PACK_CUTOVER: ${{ inputs.fruit_cutover }}
           DEPLOY_HOST: root@127.0.0.1
           LIVE_SHA: ${{ needs.validate.outputs.live_sha }}
           REPO_DIR: ${{ github.workspace }}/vecta
