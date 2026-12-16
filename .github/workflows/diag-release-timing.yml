@@ -15,9 +15,21 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            date -u +%FT%TZ; uptime; free -m | sed -n 2,3p
-            docker ps --format '{{.Names}}|{{.Status}}' | grep -E 'gateway|webui|litellm|shard|fruit-v4|postgres' | grep -v month
-            docker logs --timestamps --since 2026-12-16T13:47:50Z --until 2026-12-16T13:49:30Z openclaw-fleet-gateway 2>&1 | grep -E '"level":(40|50)' | sed -E 's/"stack":"[^"]{260}[^"]*"/"stack":"cut"/' | cut -c1-520 | awk '!s[substr($0,120,200)]++' | head -12
-            docker logs --timestamps --since 2026-12-16T13:46:00Z openclaw-open-webui 2>&1 | grep -iE 'exit|killed|Started server|error' | cut -c1-200 | tail -6
+            date -u +%FT%TZ
+            docker logs --timestamps --since 2026-12-16T13:47:50Z --until 2026-12-16T13:50:30Z openclaw-fleet-gateway 2>&1 | grep -E '429|ate-limit|ate limit' | sed -E 's/"stack":"[^"]*"/"stack":"cut"/' | cut -c1-420 | head -4
+            docker logs --since 2026-12-16T13:40:00Z openclaw-fleet-gateway 2>&1 | python3 -c '
+            import sys,json,collections
+            req={};c=collections.Counter();per=collections.Counter();ipc=collections.Counter()
+            for l in sys.stdin:
+                try: j=json.loads(l)
+                except Exception: continue
+                r=j.get("reqId"); q=j.get("req")
+                if q: req[r]=(q.get("method"),(q.get("url") or "").split("?")[0][:70],q.get("remoteAddress")); per[int(j["time"])//60000]+=1
+                s=(j.get("res") or {}).get("statusCode")
+                if s==429: c[req.get(r)]+=1
+            print("429",c.most_common(12)); print("req per min",[(k%1440//60,k%60,v) for k,v in sorted(per.items())])
+            '
+            docker exec openclaw-webui-proxy sh -c 'tail -n 4000 /var/log/nginx/access.log 2>/dev/null | head -2' | cut -c1-200
+            docker logs --since 2026-12-16T13:47:50Z openclaw-webui-proxy 2>&1 | grep -E ' 429 ' | awk '{print $1,$6,$7}' | cut -c1-110 | sort | uniq -c | sort -rn | head -12
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
