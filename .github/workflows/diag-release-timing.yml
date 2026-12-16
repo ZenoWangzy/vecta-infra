@@ -15,8 +15,10 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            for c in openclaw-admin-console openclaw-rag-service openclaw-baidu-search-service openclaw-wecom-contact-sync openclaw-channel-gateway openclaw-fleet-gateway fruit-v4-isolated-uat vecta-fruit-industry-pack-canary openclaw-open-webui; do
-              docker inspect -f '{{.Name}} init={{.HostConfig.Init}} stop={{.Config.StopTimeout}} sig={{.Config.StopSignal}} ep={{json .Config.Entrypoint}} cmd={{json .Config.Cmd}}' $c | cut -c1-260
+            for c in fruit-v4-isolated-uat vecta-fruit-industry-pack-canary; do
+              echo "## $c $(docker inspect -f '{{.State.StartedAt}}' $c | cut -c1-19)"
+              docker logs --timestamps --since 2026-12-16T12:50:00Z $c 2>&1 | grep -ai 'pendingdigest\|pending_digest\|pending-digest\|42501\|57014\|42703\|42P01\|permission denied\|statement timeout\|canceling' | sed -E 's/[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+/EMAIL/g; s/"(params|parameters|values|args)":[^]]*\]/"\1":[]/g' | cut -c12-190 | fold -w 150 | head -40
             done
+            echo "## postgres"; docker logs --timestamps --since 2026-12-16T12:52:10Z --until 2026-12-16T12:57:50Z openclaw-postgres 2>&1 | grep -a 'ERROR\|CONTEXT' | cut -c12-260 | fold -w 150 | sort | uniq -c | sort -rn | head -24
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
