@@ -15,14 +15,10 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            date -u +%FT%TZ; cat /proc/loadavg; echo "io: $(tr '\n' ' ' < /proc/pressure/io)"; echo "cpu: $(head -1 /proc/pressure/cpu)"; echo "mem: $(tail -1 /proc/pressure/memory)"
-            vmstat 1 4 | tail -3
-            echo == containers lines ms bytes
-            for c in $(docker ps --format '{{.Names}}' | sort); do t=20000; case $c in *shard*) t=5000;; esac
-            s=$(date +%s%N); out=$(timeout 60 docker logs --timestamps --since 10m --tail $t $c 2>&1 | wc -lc); e=$(date +%s%N)
-            p=$(docker inspect -f '{{.LogPath}}' $c); sz=$(stat -c %s $p 2>/dev/null); drv=$(docker inspect -f '{{.HostConfig.LogConfig.Type}} {{.HostConfig.LogConfig.Config}} started={{.State.StartedAt}}' $c)
-            echo "$(echo $c | sed -E 's/([0-9a-f]{6})[0-9a-f-]{20,}/\1/') $out $(( (e-s)/1000000 ))ms file=$sz $drv"; done
-            echo == after; cat /proc/loadavg; echo "io: $(tr '\n' ' ' < /proc/pressure/io)"
-            echo == sar; sar -q -s 23:30:00 -e 23:59:00 2>/dev/null | tail -32; sar -d -s 23:30:00 -e 23:59:00 2>/dev/null | tail -5
+            date -u +%FT%TZ
+            docker logs --timestamps --since 12m openclaw-fleet-gateway 2>/dev/null > /tmp/gw.txt; wc -l -c /tmp/gw.txt
+            echo == per minute; cut -c1-16 /tmp/gw.txt | uniq -c | tail -13
+            echo == top messages; cut -d' ' -f2- /tmp/gw.txt | jq -rR 'fromjson? | [(.msg // .event // "?")[0:70], ((.req.url // .url // .route // "")|split("?")[0]|gsub("[0-9a-f]{8}-[0-9a-f-]{27}";"ID")|.[0:60])] | join(" | ")' | sort | uniq -c | sort -rn | head -14
+            echo == hours; for h in 13 14 15; do echo "$h: $(docker logs --timestamps --since 2026-12-16T$h:50:00Z --until 2026-12-16T$h:52:00Z openclaw-fleet-gateway 2>&1 | wc -l) lines in 2 min"; done
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
