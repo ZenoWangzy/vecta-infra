@@ -16,12 +16,32 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
             date -u +%FT%TZ
-            docker inspect -f '{{.Name}} mem={{.HostConfig.Memory}} swap={{.HostConfig.MemorySwap}} created={{.Created}} image={{.Config.Image}} pid={{.State.Pid}} id={{.Id}} restart={{.HostConfig.RestartPolicy.Name}}' openclaw-open-webui
-            docker inspect -f '{{json .HostConfig.Tmpfs}} {{json .HostConfig.ShmSize}}' openclaw-open-webui
-            docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.MemPerc}} {{.CPUPerc}} pids={{.PIDs}}' openclaw-open-webui openclaw-fleet-gateway openclaw-litellm
-            id=$(docker inspect -f '{{.Id}}' openclaw-open-webui); for f in /sys/fs/cgroup/system.slice/docker-$id.scope /sys/fs/cgroup/docker/$id; do [ -d $f ] && { echo $f; cat $f/memory.max $f/memory.peak $f/memory.events 2>/dev/null; grep -E '^(anon|file|shmem|kernel|slab) ' $f/memory.stat; }; done
-            docker exec openclaw-open-webui sh -c 'ps -o pid,ppid,rss,etime,comm 2>/dev/null | head -12; nproc; grep -c . /proc/1/status; echo workers=$UVICORN_WORKERS' 
-            echo == before; docker logs --timestamps --since 2026-12-16T13:13:40Z --until 2026-12-16T13:14:14Z openclaw-open-webui 2>&1 | cut -c1-230 | tail -45
-            echo == starts; docker logs --timestamps --since 2026-12-16T09:00:00Z openclaw-open-webui 2>&1 | grep -i 'Started server process\|Killed\|out of memory\|MemoryError' | cut -c1-200 | tail -10
+            docker exec openclaw-open-webui sh -c 'echo db=$(echo $DATABASE_URL | cut -d: -f1); ls -la /app/backend/data/*.db 2>/dev/null'
+            cat > /tmp/zfq.py <<'PY'
+            import os,sys,json,time
+            cid='0c4edfdd-d185-437a-a410-decc46831ff5'
+            u=os.environ.get('DATABASE_URL','')
+            if u.startswith('postgres'):
+                import psycopg2
+                c=psycopg2.connect(u); q=c.cursor(); L='octet_length'; P='%s'
+                q.execute("select octet_length(chat::text), to_timestamp(created_at), to_timestamp(updated_at) from chat where id=%s",(cid,)); print('size',q.fetchall())
+                q.execute("select chat::text from chat where id=%s",(cid,)); t=q.fetchone()[0]
+            else:
+                import sqlite3
+                c=sqlite3.connect('file:/app/backend/data/webui.db?mode=ro',uri=True); q=c.cursor()
+                q.execute("select length(chat),created_at,updated_at from chat where id=?",(cid,)); print('size',q.fetchall())
+                q.execute("select chat from chat where id=?",(cid,)); t=q.fetchone()[0]
+                print('top',q.execute("select length(chat),substr(id,1,8),updated_at from chat order by 1 desc limit 8").fetchall())
+            d=json.loads(t)
+            h=(d.get('history') or {}).get('messages') or {}
+            print('keys',{k:len(json.dumps(v)) for k,v in d.items()})
+            print('n_history',len(h),'n_messages',len(d.get('messages') or []))
+            for k,m in h.items():
+                s={a:len(json.dumps(b)) for a,b in m.items()}
+                big={a:b for a,b in s.items() if b>2000}
+                print(m.get('role'),m.get('timestamp'),'total',sum(s.values()),big,'files',[ (f.get('type'),(f.get('file') or {}).get('meta',{}).get('content_type'),(f.get('file') or {}).get('meta',{}).get('size'),len(json.dumps(f))) for f in (m.get('files') or [])])
+            PY
+            docker cp /tmp/zfq.py openclaw-open-webui:/tmp/zfq.py >/dev/null && docker exec openclaw-open-webui python3 /tmp/zfq.py; rm -f /tmp/zfq.py
+            docker logs --timestamps --since 2026-12-16T12:15:00Z openclaw-open-webui 2>&1 | grep -v 'GET /\|open-webui-wrapper' | grep -i 'error\|warn\|exception\|memory\|xlsx\|upload' | cut -c1-260 | tail -20
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
