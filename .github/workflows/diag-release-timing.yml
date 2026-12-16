@@ -16,32 +16,7 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
             date -u +%FT%TZ
-            docker exec openclaw-open-webui sh -c 'echo db=$(echo $DATABASE_URL | cut -d: -f1); ls -la /app/backend/data/*.db 2>/dev/null'
-            cat > /tmp/zfq.py <<'PY'
-            import os,sys,json,time
-            cid='0c4edfdd-d185-437a-a410-decc46831ff5'
-            u=os.environ.get('DATABASE_URL','')
-            if u.startswith('postgres'):
-                import psycopg2
-                c=psycopg2.connect(u); q=c.cursor(); L='octet_length'; P='%s'
-                q.execute("select octet_length(chat::text), to_timestamp(created_at), to_timestamp(updated_at) from chat where id=%s",(cid,)); print('size',q.fetchall())
-                q.execute("select chat::text from chat where id=%s",(cid,)); t=q.fetchone()[0]
-            else:
-                import sqlite3
-                c=sqlite3.connect('file:/app/backend/data/webui.db?mode=ro',uri=True); q=c.cursor()
-                q.execute("select length(chat),created_at,updated_at from chat where id=?",(cid,)); print('size',q.fetchall())
-                q.execute("select chat from chat where id=?",(cid,)); t=q.fetchone()[0]
-                print('top',q.execute("select length(chat),substr(id,1,8),updated_at from chat order by 1 desc limit 8").fetchall())
-            d=json.loads(t)
-            h=(d.get('history') or {}).get('messages') or {}
-            print('keys',{k:len(json.dumps(v)) for k,v in d.items()})
-            print('n_history',len(h),'n_messages',len(d.get('messages') or []))
-            for k,m in h.items():
-                s={a:len(json.dumps(b)) for a,b in m.items()}
-                big={a:b for a,b in s.items() if b>2000}
-                print(m.get('role'),m.get('timestamp'),'total',sum(s.values()),big,'files',[ (f.get('type'),(f.get('file') or {}).get('meta',{}).get('content_type'),(f.get('file') or {}).get('meta',{}).get('size'),len(json.dumps(f))) for f in (m.get('files') or [])])
-            PY
-            docker cp /tmp/zfq.py openclaw-open-webui:/tmp/zfq.py >/dev/null && docker exec openclaw-open-webui python3 /tmp/zfq.py; rm -f /tmp/zfq.py
-            docker logs --timestamps --since 2026-12-16T12:15:00Z openclaw-open-webui 2>&1 | grep -v 'GET /\|open-webui-wrapper' | grep -i 'error\|warn\|exception\|memory\|xlsx\|upload' | cut -c1-260 | tail -20
+            echo aW1wb3J0IG9zLHN5cyxqc29uCmNpZD0nMGM0ZWRmZGQtZDE4NS00MzdhLWE0MTAtZGVjYzQ2ODMxZmY1Jwp1PW9zLmVudmlyb24uZ2V0KCdEQVRBQkFTRV9VUkwnLCcnKQppZiB1LnN0YXJ0c3dpdGgoJ3Bvc3RncmVzJyk6CiAgICBpbXBvcnQgcHN5Y29wZzIKICAgIGM9cHN5Y29wZzIuY29ubmVjdCh1KTsgYy5zZXRfc2Vzc2lvbihyZWFkb25seT1UcnVlKTsgcT1jLmN1cnNvcigpCiAgICBxLmV4ZWN1dGUoInNlbGVjdCBjaGF0Ojp0ZXh0LCBjcmVhdGVkX2F0LCB1cGRhdGVkX2F0LCBsZWZ0KHVzZXJfaWQsOCksIG9jdGV0X2xlbmd0aChjaGF0Ojp0ZXh0KSBmcm9tIGNoYXQgd2hlcmUgaWQ9JXMiLChjaWQsKSk7IHI9cS5mZXRjaG9uZSgpCiAgICBxLmV4ZWN1dGUoInNlbGVjdCBvY3RldF9sZW5ndGgoY2hhdDo6dGV4dCksbGVmdChpZCw4KSx1cGRhdGVkX2F0IGZyb20gY2hhdCBvcmRlciBieSAxIGRlc2MgbGltaXQgOCIpOyBwcmludCgndG9wJyxxLmZldGNoYWxsKCkpCmVsc2U6CiAgICBpbXBvcnQgc3FsaXRlMwogICAgYz1zcWxpdGUzLmNvbm5lY3QoJ2ZpbGU6L2FwcC9iYWNrZW5kL2RhdGEvd2VidWkuZGI/bW9kZT1ybycsdXJpPVRydWUpOyBxPWMuY3Vyc29yKCkKICAgIHI9cS5leGVjdXRlKCJzZWxlY3QgY2hhdCxjcmVhdGVkX2F0LHVwZGF0ZWRfYXQsc3Vic3RyKHVzZXJfaWQsMSw4KSxsZW5ndGgoY2hhdCkgZnJvbSBjaGF0IHdoZXJlIGlkPT8iLChjaWQsKSkuZmV0Y2hvbmUoKQogICAgcHJpbnQoJ3RvcCcscS5leGVjdXRlKCJzZWxlY3QgbGVuZ3RoKGNoYXQpLHN1YnN0cihpZCwxLDgpLHVwZGF0ZWRfYXQgZnJvbSBjaGF0IG9yZGVyIGJ5IDEgZGVzYyBsaW1pdCA4IikuZmV0Y2hhbGwoKSkKcHJpbnQoJ3JvdycsclsxOl0pCmQ9anNvbi5sb2FkcyhyWzBdKQpoPShkLmdldCgnaGlzdG9yeScpIG9yIHt9KS5nZXQoJ21lc3NhZ2VzJykgb3Ige30KcHJpbnQoJ2tleXMnLHtrOmxlbihqc29uLmR1bXBzKHYpKSBmb3Igayx2IGluIGQuaXRlbXMoKX0pCnByaW50KCduX2hpc3RvcnknLGxlbihoKSwnbl9tZXNzYWdlcycsbGVuKGQuZ2V0KCdtZXNzYWdlcycpIG9yIFtdKSkKZm9yIGssbSBpbiBsaXN0KGguaXRlbXMoKSlbLTE0Ol06CiAgICBzPXthOmxlbihqc29uLmR1bXBzKGIpKSBmb3IgYSxiIGluIG0uaXRlbXMoKX0KICAgIHByaW50KG0uZ2V0KCdyb2xlJyksbS5nZXQoJ3RpbWVzdGFtcCcpLCd0b3RhbCcsc3VtKHMudmFsdWVzKCkpLHthOmIgZm9yIGEsYiBpbiBzLml0ZW1zKCkgaWYgYj4yMDAwfSwnZmlsZXMnLFsoZi5nZXQoJ3R5cGUnKSwoKGYuZ2V0KCdmaWxlJykgb3Ige30pLmdldCgnbWV0YScpIG9yIHt9KS5nZXQoJ2NvbnRlbnRfdHlwZScpLCgoZi5nZXQoJ2ZpbGUnKSBvciB7fSkuZ2V0KCdtZXRhJykgb3Ige30pLmdldCgnc2l6ZScpLGxlbihqc29uLmR1bXBzKGYpKSkgZm9yIGYgaW4gKG0uZ2V0KCdmaWxlcycpIG9yIFtdKV0pCg== | base64 -d > /tmp/zfq-$$.py && docker exec -i openclaw-open-webui python3 - < /tmp/zfq-$$.py; rm -f /tmp/zfq-$$.py
+            docker logs --timestamps --since 2026-12-16T12:15:00Z openclaw-open-webui 2>&1 | grep -v 'GET /\|open-webui-wrapper' | grep -i 'error\|warn\|exception\|memory\|upload\|completions' | cut -c1-230 | tail -25
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
