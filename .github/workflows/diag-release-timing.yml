@@ -16,11 +16,11 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           p() { docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=20000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' -c "$1"; }
           {
-            date -u +%T; docker inspect -f '{{.State.StartedAt}} {{.State.Health.Status}}' openclaw-fleet-gateway
-            echo "## advisory"; p "select count(*), max(round(extract(epoch from now()-a.state_change))) from pg_locks l join pg_stat_activity a using (pid) where l.locktype='advisory' and a.state='idle'"
-            echo "## shards"; p "select container_name, status, left(coalesce(image_revision,''),9), round(extract(epoch from now()-updated_at)) from runtime_shards order by updated_at desc limit 14"
-            p "select column_name from information_schema.columns where table_name='runtime_shards'" | paste -sd,
-            echo "## errors last 2 min"; docker logs --since 2m openclaw-fleet-gateway 2>&1 | grep -ac 'timeout exceeded when trying'
-            echo "## audit"; p "select to_char(created_at at time zone 'utc','HH24:MI:SS'), resource, payload->>'outcome', payload->>'errorCode' from audit_log where event_type='fleet_image_roll.shard' and created_at > now() - interval '20 minutes' order by created_at desc limit 16"
+            date -u +%T; docker inspect -f '{{.State.StartedAt}} {{.State.Health.Status}} {{.State.Health.FailingStreak}}' openclaw-fleet-gateway
+            echo "## advisory idle"; p "select count(*), max(round(extract(epoch from now()-a.state_change))) from pg_locks l join pg_stat_activity a using (pid) where l.locktype='advisory' and a.state='idle'"
+            echo "## shards"; p "select container_name, status, coalesce(left(last_error,120),''), right(image,12), round(extract(epoch from now()-updated_at)) from runtime_shards order by updated_at desc limit 14"
+            docker ps --filter name=vecta-shard --format '{{.Names}} {{.Status}}'
+            for c in $(docker ps -a --filter name=vecta-shard --format '{{.Names}}'); do docker inspect -f '{{.Name}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{.State.Status}}' "$c" | cut -c1-80; done
+            echo "## errors last 1 min"; docker logs --since 1m openclaw-fleet-gateway 2>&1 | grep -ac 'timeout exceeded when trying'
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
