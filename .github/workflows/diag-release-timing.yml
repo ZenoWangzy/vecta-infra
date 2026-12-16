@@ -15,10 +15,14 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            date -u +%FT%TZ
-            echo XGVjaG8gdGFibGVzCnNlbGVjdCBzdHJpbmdfYWdnKHJlbG5hbWUsJyAnIG9yZGVyIGJ5IHJlbG5hbWUpIGZyb20gcGdfY2xhc3MgYyBqb2luIHBnX25hbWVzcGFjZSBuIG9uIG4ub2lkPWMucmVsbmFtZXNwYWNlIHdoZXJlIG5zcG5hbWU9J2ZydWl0JyBhbmQgcmVsa2luZCBpbiAoJ3InLCdwJykgYW5kIHJlbG5hbWUgfiAnKGV2ZW50fG1vdmVtZW50KSc7ClxlY2hvIHZpZXdzCnNlbGVjdCBsZWZ0KHJlZ2V4cF9yZXBsYWNlKHBnX2dldF92aWV3ZGVmKCdmcnVpdC52NF9lZmZlY3RpdmVfbW92ZW1lbnRfbGluZXMnOjpyZWdjbGFzcyksJ1xzKycsJyAnLCdnJyksMTUwMCk7CnNlbGVjdCBsZWZ0KHJlZ2V4cF9yZXBsYWNlKHBnX2dldF92aWV3ZGVmKCdmcnVpdC52NF9lZmZlY3RpdmVfZXZlbnRzJzo6cmVnY2xhc3MpLCdccysnLCcgJywnZycpLDE1MDApOwpcZWNobyBsZWRnZXJzCnNlbGVjdCBsZWZ0KHRlbmFudF9pZDo6dGV4dCwxMCksIGxlZnQobGVkZ2VyX3N1YmplY3RfaWQ6OnRleHQsNCksIGNvdW50KCopLCBtYXgob2NjdXJyZWRfYXQpOjpkYXRlIGZyb20gZnJ1aXQudjRfZWZmZWN0aXZlX2V2ZW50cyBncm91cCBieSAxLDIgb3JkZXIgYnkgMyBkZXNjIGxpbWl0IDY7Cg== | base64 -d > /tmp/q.sql
-            docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' < /tmp/q.sql 2>&1 | fold -w 180 | head -60
-            echo == callers
-            for c in $(docker ps --format '{{.Names}}' | grep -i fruit); do echo "-- $c"; docker logs --timestamps --since 2026-12-16T15:57:00Z --until 2026-12-16T16:04:30Z $c 2>&1 | grep -i -E '57014|timeout|canceling' | sed -E 's/[^ "]+@[^ "]+/MAIL/g; s/([0-9a-f]{4})[0-9a-f]{4}-[0-9a-f-]{27}/\1/g' | cut -c12-700 | fold -w 180 | head -24; done
+            date -u +%FT%TZ; cat /proc/loadavg; echo "io: $(tr '\n' ' ' < /proc/pressure/io)"; echo "cpu: $(head -1 /proc/pressure/cpu)"; echo "mem: $(tail -1 /proc/pressure/memory)"
+            vmstat 1 4 | tail -3
+            echo == containers lines ms bytes
+            for c in $(docker ps --format '{{.Names}}' | sort); do t=20000; case $c in *shard*) t=5000;; esac
+            s=$(date +%s%N); out=$(timeout 60 docker logs --timestamps --since 10m --tail $t $c 2>&1 | wc -lc); e=$(date +%s%N)
+            p=$(docker inspect -f '{{.LogPath}}' $c); sz=$(stat -c %s $p 2>/dev/null); drv=$(docker inspect -f '{{.HostConfig.LogConfig.Type}} {{.HostConfig.LogConfig.Config}} started={{.State.StartedAt}}' $c)
+            echo "$(echo $c | sed -E 's/([0-9a-f]{6})[0-9a-f-]{20,}/\1/') $out $(( (e-s)/1000000 ))ms file=$sz $drv"; done
+            echo == after; cat /proc/loadavg; echo "io: $(tr '\n' ' ' < /proc/pressure/io)"
+            echo == sar; sar -q -s 23:30:00 -e 23:59:00 2>/dev/null | tail -32; sar -d -s 23:30:00 -e 23:59:00 2>/dev/null | tail -5
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
