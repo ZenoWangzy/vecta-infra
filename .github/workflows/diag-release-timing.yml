@@ -15,10 +15,10 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            for c in fruit-v4-isolated-uat vecta-fruit-industry-pack-canary; do echo "== $c"
-            docker logs --timestamps --since 2026-12-16T13:30:10Z --until 2026-12-16T13:31:12Z $c 2>&1 | grep -iE 'error|timeout|code|    at |DocumentTrail|duration|canceling' | cut -c1-420 | head -60
-            echo "-- daily"; docker logs --timestamps --since 2026-12-16T13:33:15Z --until 2026-12-16T13:33:55Z $c 2>&1 | grep -iE 'error|slow|timeout|DailySheet|duration' | cut -c1-420 | head -20
-            done
-            for c in $(docker ps --format '{{.Names}}' | grep -iE 'postgres|pg' | head -3); do echo "== $c"; docker logs --timestamps --since 2026-12-16T13:30:10Z --until 2026-12-16T13:33:55Z $c 2>&1 | grep -iE 'ERROR|canceling|duration|CONTEXT' | cut -c1-260 | head -20; done
+            date -u +%FT%TZ; id -un; id -nG
+            f=/data/ocee/infra/litellm/config.yaml
+            ls -la $f; ls -ld /data/ocee/infra/litellm; getfacl -p $f /data/ocee/infra/litellm 2>&1 | head -30; test -w $f && echo writable; test -w /data/ocee/infra/litellm && echo dirwritable
+            grep -nE 'model_name|reasoning_effort|type: enabled|model:|drop_params|fallbacks' $f | cut -c1-160
+            docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}} rw={{.RW}}{{"\n"}}{{end}}started={{.State.StartedAt}}' openclaw-litellm
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
