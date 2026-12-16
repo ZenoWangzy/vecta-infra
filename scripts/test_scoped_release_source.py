@@ -126,9 +126,10 @@ esac
         result = self.repo / "result.json"
         result.write_text('{"mode":"dry-run","manifest":{"packId":"fruit-v4-workbench","version":"v1"}}')
         subprocess.run(command, check=True, env=env, capture_output=True)
-        install, dry = log.read_text().splitlines()
+        install, build, dry = log.read_text().splitlines()
         for arg in ("--frozen-lockfile", "--prod=false", "--ignore-scripts"):
             self.assertIn(arg, install)
+        self.assertEqual(build, "--silent --filter-prod @vecta/fruit-industry-pack^... build")
         self.assertIn("platform:publish-v4-workbench -- --dry-run", dry)
         result.write_text('{"mode":"dry-run","manifest":{"packId":"wrong","version":"v1"}}')
         self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
