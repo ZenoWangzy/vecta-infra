@@ -14,94 +14,13 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
-          cat > "$out.old" <<'OLDSCRIPT'
-          #!/usr/bin/env bash
-          # Read-only counterpart of fleet-image-roll.ts's dedicated scope and its
-          # running/failed tenant shards. The borrow-slot pool was retired by 0100.
-          set -euo pipefail
-          containers="$(docker exec -i openclaw-postgres sh -lc 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' <<'SQL'
-          BEGIN READ ONLY;
-          SELECT DISTINCT container_id FROM (
-            SELECT fi.container_id FROM fleet_instances fi JOIN employees e USING (employee_id)
-              WHERE fi.container_id IS NOT NULL AND fi.container_id NOT IN ('openclaw-ceo','openclaw-employee')
-            UNION
-            SELECT s.container_name FROM runtime_shards s
-              WHERE s.status IN ('running','failed') AND s.tenant_id IN (SELECT tenant_id FROM employees)
-          ) targets ORDER BY container_id;
-          COMMIT;
-          SQL
-          )"
-          [ -n "$containers" ] || exit 0
-          mapfile -t names <<< "$containers"
-          for container in "${names[@]}"; do
-            [[ "$container" =~ ^[A-Za-z0-9_.-]+$ ]] || exit 1
+          echo "0730c6158b981ba0d2b42f23f7d5a51023fac6665817cba03b88a5109cefdf4d  /var/tmp/zf-prod-errors-readonly.sh" | sha256sum -c - || exit 1
+          for n in 1 2 3; do
+            raw="/var/tmp/zf-perr-$n.txt"; : > "$raw"; setfacl -m u:zfworker:r "$raw"
+            s=$(date +%s%N)
+            { printf 'ZF_NIGHT_CONFIG_JSON=%q\nexport ZF_NIGHT_CONFIG_JSON\n' "$(cat /var/tmp/zf-night-min.json)"; cat /var/tmp/zf-prod-errors-readonly.sh; } | timeout 12 bash -s > "$raw" 2>> "$out"; rc=$?
+            echo "run=$n rc=$rc ms=$(( ($(date +%s%N)-s)/1000000 )) lines=$(wc -l < "$raw") $(grep -aoE '^__[A-Z_]+__' "$raw" | sort | uniq -c | tr -s ' ' | paste -sd';')" >> "$out"
+            grep -a '^__PROD_ERRORS_TRUNCATED__\|^__PROD_ERRORS_READ_FAILED__' "$raw" | head -20 >> "$out"
+            [ "$n" = 3 ] || sleep 8
           done
-          errors="$(mktemp)"
-          trap 'rm -f -- "$errors"' EXIT
-          rows="$(docker container inspect -f '{{.Name}}|{{.Id}}|{{.Image}}|{{ index .Config.Labels "org.opencontainers.image.revision" }}|{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${names[@]}" 2> "$errors")" || true
-          if grep -qviE 'no such container' "$errors"; then
-            cat -- "$errors" >&2
-            exit 1
-          fi
-          # A dedicated instance without a live container is an existing permitted skip.
-          # Shards in running/failed state must converge, including a missing container.
-          declare -A live=()
-          while IFS='|' read -r name id metadata; do
-            [ -n "$name" ] || continue
-            live["${name#/}"]="$metadata"
-            live["$id"]="$metadata"
-          done <<< "$rows"
-          for container in "${names[@]}"; do
-            printf '%s|%s\n' "$container" "${live[$container]:-missing||false|none}"
-          done
-          OLDSCRIPT
-          cat > "$out.new" <<'NEWSCRIPT'
-          #!/usr/bin/env bash
-          # Read-only counterpart of fleet-image-roll.ts's dedicated scope and its
-          # running/failed tenant shards. The borrow-slot pool was retired by 0100.
-          set -euo pipefail
-          containers="$(docker exec -i openclaw-postgres sh -lc 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' <<'SQL'
-          BEGIN READ ONLY;
-          SELECT DISTINCT container_id FROM (
-            SELECT fi.container_id FROM fleet_instances fi JOIN employees e USING (employee_id)
-              WHERE fi.container_id IS NOT NULL AND fi.container_id NOT IN ('openclaw-ceo','openclaw-employee')
-            UNION
-            SELECT s.container_name FROM runtime_shards s
-              WHERE s.status IN ('running','failed') AND s.tenant_id IN (SELECT tenant_id FROM employees)
-          ) targets ORDER BY container_id;
-          COMMIT;
-          SQL
-          )"
-          [ -n "$containers" ] || exit 0
-          mapfile -t names <<< "$containers"
-          for container in "${names[@]}"; do
-            [[ "$container" =~ ^[A-Za-z0-9_.-]+$ ]] || exit 1
-          done
-          errors="$(mktemp)"
-          trap 'rm -f -- "$errors"' EXIT
-          rows="$(docker container inspect -f '{{.Name}}|{{.Id}}|{{.Image}}|{{ index .Config.Labels "org.opencontainers.image.revision" }}|{{.State.Running}}|{{with index .State "Health"}}{{.Status}}{{else}}none{{end}}' "${names[@]}" 2> "$errors")" || true
-          if grep -qviE 'no such container' "$errors"; then
-            cat -- "$errors" >&2
-            exit 1
-          fi
-          # A dedicated instance without a live container is an existing permitted skip.
-          # Shards in running/failed state must converge, including a missing container.
-          declare -A live=()
-          while IFS='|' read -r name id metadata; do
-            [ -n "$name" ] || continue
-            live["${name#/}"]="$metadata"
-            live["$id"]="$metadata"
-          done <<< "$rows"
-          for container in "${names[@]}"; do
-            printf '%s|%s\n' "$container" "${live[$container]:-missing||false|none}"
-          done
-          NEWSCRIPT
-          {
-            for v in old new; do
-              s=$SECONDS; bash "$out.$v" > "$out.$v.rows" 2> "$out.$v.err"; rc=$?
-              echo "## $v rc=$rc seconds=$((SECONDS-s)) rows=$(wc -l < "$out.$v.rows") errors=$(wc -l < "$out.$v.err")"
-              awk -F'|' '{k=$4"|"$5"|"($2=="missing"); c[k]++; if(NF!=5) bad++} END {print "bad", bad+0; for (x in c) print x, c[x]}' "$out.$v.rows"; head -2 "$out.$v.err" | cut -c1-200
-            done
-            rm -f -- "$out.old" "$out.new" "$out.old.rows" "$out.new.rows" "$out.old.err" "$out.new.err"
-          } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
