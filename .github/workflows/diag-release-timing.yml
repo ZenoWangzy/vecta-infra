@@ -16,7 +16,9 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
             date -u +%FT%TZ
-            for c in $(docker ps --format '{{.Names}}' | grep vecta-shard); do n=$(docker logs --timestamps --since 2026-12-16T16:00:03.5Z --until 2026-12-16T16:00:03.8Z $c 2>&1 | grep -c 16:00:03.66); [ "$n" = 0 ] && continue
-            echo "== shard with match ($n)"; docker logs --timestamps --since 2026-12-16T16:00:00Z --until 2026-12-16T16:00:12Z $c 2>&1 | sed -E 's/[^ "]+@[^ "]+/MAIL/g; s/[0-9a-f]{8}-[0-9a-f-]{27}/ID/g; s/(token|key|secret)=[^ &"]+/\1=X/gI' | cut -c12-330 | head -40; done
+            for c in $(docker ps --format '{{.Names}}' | grep vecta-shard); do docker logs --since 2026-12-15T16:00:00Z $c 2>&1 | grep 'Tool memory returned error' ; done > /tmp/mem-err.txt
+            echo "total since 12-15T16Z: $(wc -l < /tmp/mem-err.txt)"
+            sed -E 's/^.*returned error \([0-9.]+s\): //; s/[0-9][0-9,]*/N/g' /tmp/mem-err.txt | cut -c1-170 | sort | uniq -c | sort -rn | head -12
+            echo == the two lines; grep '2026-12-17 00:00:0' /tmp/mem-err.txt | sed -E 's/[^ "]+@[^ "]+/MAIL/g' | cut -c1-420 | fold -w 150
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
