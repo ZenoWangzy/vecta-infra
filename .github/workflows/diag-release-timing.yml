@@ -14,18 +14,16 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
+          csv="/var/tmp/zf-trace-$GITHUB_RUN_ID.csv"
+          : > "$csv"; setfacl -m u:zfworker:r "$csv"
           p() { timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -q -U openclaw_poc -d "$1" -At -F '|' -v ids="$(cat /var/tmp/zf-trace-ids.txt)"; }
-          {
-            for d in litellm_gateway litellm; do echo "## $d"; p $d <<'SQL'
-          select table_name, string_agg(column_name||':'||data_type, ',' order by ordinal_position) from information_schema.columns where table_name ilike '%spendlogs' group by 1;
-          select count(*), min("startTime"), max("startTime") from "LiteLLM_SpendLogs" where "startTime" >= '2026-12-16 10:00';
-          select k, count(*) from (select jsonb_object_keys(metadata::jsonb) k from "LiteLLM_SpendLogs" where "startTime" >= '2026-12-16 10:00' limit 4000) s group by 1 order by 2 desc limit 60;
-          select metadata::jsonb->'usage_object' from "LiteLLM_SpendLogs" where "startTime" >= '2026-12-16 10:00' and prompt_tokens > 0 limit 2;
-          select model, model_group, custom_llm_provider, count(*), sum(prompt_tokens) from "LiteLLM_SpendLogs" where "startTime" >= '2026-12-16 10:00' group by 1,2,3 order by 4 desc limit 12;
+          p openclaw_poc > "$csv" 2>> "$out" <<'SQL'
+          COPY (SELECT id, to_char(started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS started_at, trace_id, parent_span_id, span_id, attempt_id, service, span, event, status, duration_ms, employee_id, channel, model, provider, prompt_tokens, completion_tokens, total_tokens, system_tokens, history_tokens, tool_result_tokens, attachment_tokens, request_bytes, response_bytes, message_count, chunk_count, retry_count, error_hash, metadata_json FROM trace_events WHERE created_at >= '2026-12-16 10:00:00+00' AND employee_id = ANY(string_to_array(:'ids', ',')) ORDER BY id) TO STDOUT WITH CSV HEADER;
           SQL
-            done
-            echo "## trace llm sample"; p openclaw_poc <<'SQL'
-          select metadata_json::jsonb - 'base_url_host' from trace_events where span='hermes.litellm.chat' and status='ok' and created_at >= '2026-12-16 10:00+00' order by id desc limit 1;
+          llm="/var/tmp/zf-llm-$GITHUB_RUN_ID.tsv"
+          : > "$llm"; setfacl -m u:zfworker:r "$llm"
+          p litellm_gateway > "$llm" 2>> "$out" <<'SQL'
+          COPY (SELECT to_char("startTime",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS started_at, request_id, session_id, prompt_tokens AS input_tokens, metadata::jsonb#>>'{usage_object,prompt_tokens_details,cached_tokens}' AS cached_input_tokens, completion_tokens AS output_tokens, metadata::jsonb#>>'{usage_object,completion_tokens_details,reasoning_tokens}' AS reasoning_tokens, round(extract(epoch from ("endTime"-"startTime"))*1000) AS duration_ms, model AS actual_model, model_group AS requested_model, status, metadata::jsonb->>'attempted_fallbacks' AS fallbacks, metadata::jsonb->>'attempted_retries' AS retries FROM "LiteLLM_SpendLogs" WHERE "startTime" >= '2026-12-16 10:00' ORDER BY "startTime") TO STDOUT WITH (FORMAT csv, HEADER, DELIMITER E'\t');
           SQL
-          } >> "$out" 2>&1
+          echo done >> "$out"
           echo "lines $(wc -l < "$out")"
