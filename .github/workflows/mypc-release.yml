@@ -484,6 +484,9 @@ jobs:
           release_summary="$RUNNER_TEMP/vecta-release-summary.md"
           release_log="$RUNNER_TEMP/vecta-release-output.log"
           : > "$release_summary"
+          chmod 600 "$release_summary"
+          : > "$release_log"
+          chmod 600 "$release_log"
           release_rc=0
           if [[ -n "$SCOPED_MANIFEST" ]]; then
             GH_TOKEN="$GH_TOKEN" VECTA_READ_TOKEN="$GH_TOKEN" GITHUB_STEP_SUMMARY="$release_summary" \
@@ -492,11 +495,31 @@ jobs:
             GH_TOKEN="$GH_TOKEN" VECTA_READ_TOKEN="$GH_TOKEN" GITHUB_STEP_SUMMARY="$release_summary" \
               bash vecta/scripts/release/mypc-release.sh "${args[@]}" > "$release_log" 2>&1 || release_rc=$?
           fi
-          cat "$release_log"
+          filtered_log="$RUNNER_TEMP/vecta-release-output.filtered.log"
+          filtered_summary="$RUNNER_TEMP/vecta-release-summary.filtered.md"
+          filter_count_file="$RUNNER_TEMP/vecta-release-filter-count"
+          filtered_value_count=0
+          publish_filtered_release_file() {
+            local source="$1" destination="$2" count_record
+            : > "$destination"
+            chmod 600 "$destination"
+            : > "$filter_count_file"
+            chmod 600 "$filter_count_file"
+            if python3 scripts/filter-release-output.py < "$source" > "$destination" 2> "$filter_count_file"; then
+              count_record="$(< "$filter_count_file")"
+              if [[ "$count_record" =~ ^filtered_values=([0-9]+)$ ]]; then
+                filtered_value_count=$((filtered_value_count + BASH_REMATCH[1]))
+                return 0
+              fi
+            fi
+            : > "$destination"
+            printf 'Release output withheld; runner file: %s\n' "$source" > "$destination"
+          }
+          publish_filtered_release_file "$release_log" "$filtered_log"
           if [[ ! -s "$release_summary" ]]; then
             printf '未上线\n' > "$release_summary"
             if [[ "$release_rc" -ne 0 ]]; then
-              reason="$(grep -E 'IncompleteRead|TimeoutError|HTTPError|URLError|failed|error' "$release_log" | tail -n 1 | tr '\r\n' '  ' | sed -E 's/[[:space:]]+/ /g; s/^ | $//g' | cut -c1-240 || true)"
+              reason="$(grep -E 'IncompleteRead|TimeoutError|HTTPError|URLError|failed|error' "$filtered_log" | tail -n 1 | tr '\r\n' '  ' | sed -E 's/[[:space:]]+/ /g; s/^ | $//g' | cut -c1-240 || true)"
               [[ -n "$reason" ]] || reason="发布脚本未生成结果摘要（exit=$release_rc）"
               failure_step='发布脚本未生成摘要'
               action='检查发布日志中的错误并修复后重新运行发布工作流'
@@ -511,10 +534,13 @@ jobs:
                 "$failure_step" "$reason" "$action" >> "$release_summary"
             fi
           fi
+          publish_filtered_release_file "$release_summary" "$filtered_summary"
+          cat "$filtered_log"
+          printf 'Filtered account identifiers: %s\n' "$filtered_value_count"
           if [[ -n "$summary_target" ]]; then
-            cat "$release_summary" >> "$summary_target"
+            cat "$filtered_summary" >> "$summary_target"
           fi
-          cat "$release_summary"
+          cat "$filtered_summary"
           summary_first_line="$(head -n 1 "$release_summary")"
 
           acceptance_hold_only() {
