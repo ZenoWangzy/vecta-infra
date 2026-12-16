@@ -16,8 +16,7 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
             date -u +%FT%TZ
-            docker ps --format '{{.Names}}' | grep -v vecta-shard | tr '\n' ' '; echo
-            for c in $(docker ps --format '{{.Names}}' | grep -i -E 'webui|runtime' | grep -v -E 'proxy|shard'); do echo "== $c KeyError since 12Z: $(docker logs --timestamps --since 2026-12-16T12:00:00Z $c 2>&1 | grep -c KeyError)"
-            docker logs --timestamps --since 2026-12-16T15:37:18Z --until 2026-12-16T15:37:23Z $c 2>&1 | sed -E 's/[^ "]+@[^ "]+/MAIL/g; s/[0-9a-f]{8}-[0-9a-f-]{27}/ID/g; s/(token|key|secret)=[^ &"]+/\1=X/gI' | cut -c12-210 | head -60; done
+            for c in $(docker ps --format '{{.Names}}' | grep vecta-shard); do n=$(docker logs --timestamps --since 2026-12-16T16:00:03.5Z --until 2026-12-16T16:00:03.8Z $c 2>&1 | grep -c 16:00:03.66); [ "$n" = 0 ] && continue
+            echo "== shard with match ($n)"; docker logs --timestamps --since 2026-12-16T16:00:00Z --until 2026-12-16T16:00:12Z $c 2>&1 | sed -E 's/[^ "]+@[^ "]+/MAIL/g; s/[0-9a-f]{8}-[0-9a-f-]{27}/ID/g; s/(token|key|secret)=[^ &"]+/\1=X/gI' | cut -c12-330 | head -40; done
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
