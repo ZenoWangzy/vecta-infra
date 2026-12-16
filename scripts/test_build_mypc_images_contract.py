@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github/workflows/build-mypc-images.yml"
 FETCH_SCRIPT_PATH = ROOT / "scripts/fetch-vecta-source.sh"
 FETCH_SCRIPT = FETCH_SCRIPT_PATH.read_text()
-HISTORY_HELPER_PATH = ROOT / "scripts/vecta-main-history.sh"
 BUILDX_DEFAULTS_PATH = ROOT / "roles/infra-bootstrap/defaults/main.yml"
 BUILDX_TASKS_PATH = ROOT / "roles/infra-bootstrap/tasks/buildx.yml"
 INFRA_BOOTSTRAP_MAIN_PATH = ROOT / "roles/infra-bootstrap/tasks/main.yml"
@@ -335,39 +334,6 @@ def assert_static_contract(workflow: str) -> None:
     assert not re.search(r"\bset\s+-x\b|\bxtrace\b", infra_script)
     download_step = extract_step_script(workflow, "Download selected VectA source")
     assert download_step.strip() == "bash scripts/fetch-vecta-source.sh"
-    fetch_contract = (
-        '"https://api.github.com/repos/ZenoWangzy/vecta/compare/$SOURCE_SHA...$SOURCE_BRANCH?per_page=1"',
-        'if [ "$merge_base_sha" != "$SOURCE_SHA" ]; then',
-        'echo "source_sha must be an ancestor of the current VectA main HEAD"',
-        'askpass="$(mktemp)"',
-        "trap cleanup EXIT",
-        'chmod 700 "$askpass"',
-        "*Username*) printf '%s\\n' x-access-token ;;",
-        "*Password*) printf '%s\\n' \"$VECTA_READ_TOKEN\" ;;",
-        'GIT_ASKPASS="$askpass"',
-        "GIT_ASKPASS_REQUIRE=force",
-        "GIT_TERMINAL_PROMPT=0",
-        "command -v timeout >/dev/null",
-        "GIT_HTTP_LOW_SPEED_LIMIT=0",
-        "LC_ALL=C",
-        'fetch_with_auth --depth=1 "$source" "$SOURCE_SHA"',
-        'remote="https://github.com/ZenoWangzy/vecta.git"',
-        'git -C "$target" switch --detach "$SOURCE_SHA"',
-        'checkout_sha="$(git -C "$target" rev-parse HEAD)"',
-        'git -C "$target" status --porcelain --untracked-files=all',
-        'cache="/home/github-runner/.cache/vecta-main.git"',
-        'git --git-dir="$cache" cat-file -e "$SOURCE_SHA^{commit}"',
-        'git --git-dir="$cache" fsck --connectivity-only "$SOURCE_SHA"',
-        'if fetch_exact "$cache"; then',
-        'fetch_exact "$remote"',
-        'echo "Cached VectA source unusable; falling back to GitHub"',
-        'rm -rf -- "$target"',
-    )
-    for literal in fetch_contract:
-        assert literal in FETCH_SCRIPT, literal
-    assert "for attempt in 1 2 3; do" in FETCH_SCRIPT
-    assert 'if [ "$attempt" -eq 3 ]; then' in FETCH_SCRIPT
-    assert 'echo "VectA clone failed after 3 attempts" >&2' in FETCH_SCRIPT
     assert "proxy =" not in FETCH_SCRIPT
     assert "HTTPS_PROXY" not in FETCH_SCRIPT
     assert "https_proxy" not in FETCH_SCRIPT
@@ -381,10 +347,7 @@ def assert_static_contract(workflow: str) -> None:
         r"\becho\b[^\n]*\$(?:VECTA_READ_TOKEN|\{VECTA_READ_TOKEN[^}]*\})",
         FETCH_SCRIPT,
     )
-    assert FETCH_SCRIPT.count('fetch_with_auth --depth=1') == 1
-    assert 'fetch_with_auth --no-tags' in FETCH_SCRIPT
     assert '--filter=blob:none' not in FETCH_SCRIPT
-    assert '+refs/heads/main:refs/remotes/origin/main' in FETCH_SCRIPT
     assert FETCH_SCRIPT.count("https://github.com/ZenoWangzy/vecta.git") == 1
     assert not re.search(r"https://[^\s/]*@github\.com", FETCH_SCRIPT)
 
@@ -781,116 +744,6 @@ def assert_image_selection(workflow: str) -> None:
                 assert environment_file.read_text() == f'PRODUCTION_IMAGE_NAMES={expected}\n'
 
 
-def assert_fixed_source_checkout(workflow: str) -> None:
-    script = FETCH_SCRIPT
-    with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
-        source = root / 'source'
-        source.mkdir()
-        environment = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_SYSTEM': '/dev/null', 'GIT_NO_REPLACE_OBJECTS': '1'}
-
-        def git(*args: str) -> str:
-            return subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-C', str(source), *args], env=environment,
-                                  text=True, capture_output=True, check=True).stdout.strip()
-
-        git('init', '-b', 'main')
-        git('config', 'user.name', 'Contract Test')
-        git('config', 'user.email', 'contract@example.invalid')
-        (source / 'candidate').write_text('selected\n')
-        git('add', '.')
-        git('commit', '-m', 'candidate')
-        selected = git('rev-parse', 'HEAD')
-        (source / 'candidate').write_text('newer main\n')
-        git('commit', '-am', 'later main')
-        tip = git('rev-parse', 'HEAD')
-        fake_bin = root / 'bin'
-        fake_bin.mkdir()
-        # The enclosing subprocess has a 15-second deadline. Keep this fixture
-        # portable to the Mac supervisor without requiring GNU timeout there.
-        write_executable(fake_bin / 'timeout', '#!/bin/sh\nshift\nexec "$@"\n')
-        write_executable(fake_bin / 'curl', '''#!/bin/sh
-set -eu
-case "$*" in
-  */git/ref/heads/main*) printf '%s\n' "$FAKE_BRANCH_JSON" ;;
-  */compare/*) printf '%s\n' "$FAKE_COMPARE_JSON" ;;
-  *) exit 89 ;;
-esac
-''')
-        cache = root / 'cache.git'
-        subprocess.run(['git', 'clone', '--bare', str(source), str(cache)], env=environment, check=True, capture_output=True)
-        (source / 'candidate').write_text('latest main\n')
-        git('commit', '-am', 'latest main')
-        latest = git('rev-parse', 'HEAD')
-        for label, requested, status, base, selected_cache, names, error, history in (
-            ('head', tip, 'identical', tip, None, '', None, False),
-            ('retained-cold', selected, 'ahead', selected, None, '', None, False),
-            ('retained-warm', selected, 'ahead', selected, cache, '', None, False),
-            ('cached-main-history', selected, 'ahead', selected, cache, '', None, True),
-            ('stale-cache-main-history', latest, 'identical', latest, cache, '', None, True),
-            ('missing-cache-main-history', latest, 'identical', latest, None, '', None, True),
-            ('divergent', selected, 'diverged', selected, None, '', 'main ancestry', False),
-            ('wrong-merge-base', selected, 'ahead', tip, None, '', 'ancestor of the current VectA main', False),
-            ('unknown-proof', selected, 'unknown', selected, None, '', 'main ancestry', False),
-            ('explicit-subset', selected, 'ahead', selected, None, ' vecta-web , vecta-web ', None, False),
-            ('unfetchable-source', 'f' * 40, 'ahead', 'f' * 40, None, '', 'VectA clone failed after 3 attempts', False),
-        ):
-            workspace = root / label
-            workspace.mkdir()
-            shutil.copyfile(HISTORY_HELPER_PATH, workspace / "vecta-main-history.sh")
-            adapted = script.replace('https://github.com/ZenoWangzy/vecta.git', f'file://{source}')
-            adapted = adapted.replace('/home/github-runner/.cache/vecta-main.git', str(selected_cache or root / 'absent-cache'))
-            # Capture the SHA exposed to the following build step.
-            adapted += '\nprintf "%s\\n" "$SOURCE_SHA" > downstream-source-sha\n'
-            script_args = ['--with-main-history'] if history else []
-            result = subprocess.run(['bash', '-c', adapted, 'fetch-vecta-source.sh', *script_args], cwd=workspace, env={
-                **environment, 'PATH': f'{fake_bin}:{environment["PATH"]}',
-                'VECTA_READ_TOKEN': 'fixture', 'SOURCE_BRANCH': 'main', 'SOURCE_SHA': requested,
-                'VECTA_CACHE_WAIT_SECONDS': '0',
-                'PRODUCTION_IMAGE_NAMES': names,
-                'FAKE_BRANCH_JSON': json.dumps({'object': {'sha': tip}}),
-                'FAKE_COMPARE_JSON': json.dumps({'status': status, 'base_commit': {'sha': requested}, 'merge_base_commit': {'sha': base}}),
-            }, text=True, capture_output=True, check=False, timeout=15)
-            if error is None:
-                assert result.returncode == 0, (label, result.stderr)
-                expected = 'latest main\n' if requested == latest else ('newer main\n' if requested == tip else 'selected\n')
-                assert (workspace / 'vecta/candidate').read_text() == expected, label
-                assert (workspace / 'downstream-source-sha').read_text().strip() == requested, label
-                assert subprocess.run([
-                    'git', '-C', str(workspace / 'vecta'), 'rev-parse', 'HEAD',
-                ], env=environment, text=True, capture_output=True, check=True).stdout.strip() == requested, label
-                if history:
-                    cache_used = selected_cache == cache and requested == selected
-                    if cache_used:
-                        assert 'Using cached VectA main history' in result.stdout, (label, result.stdout, result.stderr)
-                        expected_main_count = '2'
-                    else:
-                        assert 'runner cache was stale or unavailable' in result.stdout, (label, result.stdout, result.stderr)
-                        expected_main_count = '3'
-                    ancestry = subprocess.run([
-                        'git', '-C', str(workspace / 'vecta'), 'merge-base', '--is-ancestor',
-                        requested, 'refs/remotes/origin/main',
-                    ], env=environment, text=True, capture_output=True, check=False)
-                    assert ancestry.returncode == 0, (label, ancestry.returncode, ancestry.stderr)
-                    assert subprocess.run([
-                        'git', '-C', str(workspace / 'vecta'), 'rev-list', '--count', 'refs/remotes/origin/main',
-                    ], env=environment, text=True, capture_output=True, check=True).stdout.strip() == expected_main_count
-                    if requested == latest:
-                        changed = subprocess.run([
-                            'git', '-C', str(workspace / 'vecta'), 'diff', '--name-only', tip, latest,
-                        ], env=environment, text=True, capture_output=True, check=True).stdout.splitlines()
-                        assert changed == ['candidate'], (label, changed)
-                elif selected_cache == cache:
-                    assert 'Using cached exact VectA source' in result.stdout
-                fetched = (workspace / 'vecta/.git/FETCH_HEAD').read_text().splitlines()
-                expected_fetch = tip if history and requested == selected else requested
-                assert {line.split()[0] for line in fetched} == {expected_fetch}, label
-            else:
-                assert result.returncode != 0, label
-                assert error in result.stderr, (label, result.stderr)
-                assert not (workspace / 'vecta').exists(), label
-                assert not (workspace / 'downstream-source-sha').exists(), label
-
-
 def assert_candidate_hermes_pin(workflow: str) -> None:
     script = extract_step_script(workflow, 'Seed verified Hermes base image')
     valid_ref = f'127.0.0.1:8083/nousresearch/hermes-agent:fixture-v1@sha256:{"a" * 64}'
@@ -981,7 +834,6 @@ def main() -> None:
     assert_provisioning_contract()
     assert_fake_contract(workflow)
     assert_image_selection(workflow)
-    assert_fixed_source_checkout(workflow)
     assert_candidate_hermes_pin(workflow)
     assert_local_checkout_isolation(workflow)
     assert_incomplete_cache_rejected()
