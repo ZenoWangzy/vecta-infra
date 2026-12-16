@@ -184,7 +184,7 @@ def release_outcome_workflow_proof(workflow: dict[str, object]) -> None:
     assert release.get("id") == "release"
     for fragment in (
         'GITHUB_STEP_SUMMARY="$release_summary"',
-        "grep -E 'IncompleteRead|TimeoutError|HTTPError|URLError|failed|error' \"$release_log\"",
+        "grep -E 'IncompleteRead|TimeoutError|HTTPError|URLError|failed|error' \"$filtered_log\"",
         "重新运行发布工作流（HTTP 读取已有自动重试）",
         "Postsubmit 验证失败",
         "acceptance_hold_only()",
@@ -679,7 +679,12 @@ account: user@example.com
 prefixed: t-1234abcd:user@example.com
 quoted: "user@example.com"
 mobile: 13800000000
-digit-boundary: 9138000000002
+digit-boundary: 913800000000
+country-code: +8613800000000 and +86 138 0000 0000
+encoded: https://example.test/users/user%40example.com
+touching: user@example.com|user@example.com/user@example.com {commit}/user@example.com run_id=1|user@example.com
+run-url: https://github.com/o/r/actions/runs/13987654321/job/13987654321
+run-json: {{"run_id": 13987654321}}
 image: ghcr.io/example/app@sha256:{digest}
 run_id=13987654321 job_id=13987654321 commit={commit} time=2026-12-15T12:34:56Z
 packages: @vecta/fleet-gateway package@1.2.3 user@users.noreply.github.com
@@ -704,13 +709,18 @@ exit 1
         self.assertIn("prefixed: t-1234abcd:<account>", result.stdout)
         self.assertIn('quoted: "<account>"', result.stdout)
         self.assertIn("mobile: <phone>", result.stdout)
-        self.assertIn("digit-boundary: 9138000000002", result.stdout)
+        self.assertIn("digit-boundary: 913800000000\n", result.stdout)
+        self.assertIn("country-code: <phone> and <phone>\n", result.stdout)
+        self.assertNotIn("user%40example.com", public_output)
+        self.assertIn("touching: <account> <account> <account>\n", result.stdout)
+        self.assertIn("run-url: https://github.com/o/r/actions/runs/13987654321/job/13987654321\n", result.stdout)
+        self.assertIn('run-json: {"run_id": 13987654321}\n', result.stdout)
         self.assertIn(f"image: ghcr.io/example/app@sha256:{digest}", result.stdout)
         self.assertIn(f"run_id=13987654321 job_id=13987654321 commit={commit} time=2026-12-15T12:34:56Z", result.stdout)
         self.assertIn("@vecta/fleet-gateway package@1.2.3 user@users.noreply.github.com", result.stdout)
         self.assertIn("后续步骤未完成：批次验收 HOLD（<account>）", summary)
         self.assertEqual(result.stdout.count("Filtered account identifiers:"), 1)
-        self.assertIn("Filtered account identifiers: 5", result.stdout)
+        self.assertIn("Filtered account identifiers: 13", result.stdout)
 
     def test_filter_keeps_undecodable_bytes_and_the_release_umask(self):
         release_script = '''#!/bin/bash
@@ -727,6 +737,26 @@ printf '已上线\\n' > "$GITHUB_STEP_SUMMARY"
         self.assertIn("release umask: 0022", result.stdout)
         self.assertIn("after <account>", result.stdout)
         self.assertNotIn("withheld", result.stdout)
+
+    def test_failure_reason_is_filtered_before_it_is_cut(self):
+        release_script = '''#!/bin/bash
+printf 'failed: %s user@corp.example.com\\n' "$(printf 'x%.0s' {1..222})"
+exit 7
+'''
+        result, _, summary, _, _, _ = self.run_release_step(release_script)
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertIn("未上线", summary)
+        self.assertIn("failed: xxx", summary)
+        self.assertNotIn("user@", result.stdout + summary)
+
+    def test_filter_time_stays_linear_on_one_long_line(self):
+        for text in ("a/" * 500_000, "a1/+" * 250_000, "a@" * 500_000, "a." * 500_000, "a@" + "b." * 500_000):
+            with self.subTest(start=text[:4]):
+                result = subprocess.run(
+                    ["python3", str(ROOT / "scripts/filter-release-output.py")],
+                    input=text, text=True, capture_output=True, timeout=30,
+                )
+                self.assertEqual(result.stdout, text)
 
     def assert_filter_failure_withholds_release_output(self, filter_script=None):
         release_script = '''#!/bin/bash

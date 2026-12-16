@@ -519,7 +519,7 @@ jobs:
           if [[ ! -s "$release_summary" ]]; then
             printf '未上线\n' > "$release_summary"
             if [[ "$release_rc" -ne 0 ]]; then
-              reason="$(grep -E 'IncompleteRead|TimeoutError|HTTPError|URLError|failed|error' "$release_log" | tail -n 1 | tr '\r\n' '  ' | sed -E 's/[[:space:]]+/ /g; s/^ | $//g' | cut -c1-240 || true)"
+              reason="$(grep -E 'IncompleteRead|TimeoutError|HTTPError|URLError|failed|error' "$filtered_log" | tail -n 1 | tr '\r\n' '  ' | sed -E 's/[[:space:]]+/ /g; s/^ | $//g' | cut -c1-240 || true)"
               [[ -n "$reason" ]] || reason="发布脚本未生成结果摘要（exit=$release_rc）"
               failure_step='发布脚本未生成摘要'
               action='检查发布日志中的错误并修复后重新运行发布工作流'
