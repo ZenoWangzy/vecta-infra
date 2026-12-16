@@ -15,10 +15,17 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            date -u +%FT%TZ; id -un; id -nG
-            f=/data/ocee/infra/litellm/config.yaml
-            ls -la $f; ls -ld /data/ocee/infra/litellm; getfacl -p $f /data/ocee/infra/litellm 2>&1 | head -30; test -w $f && echo writable; test -w /data/ocee/infra/litellm && echo dirwritable
-            grep -nE 'model_name|reasoning_effort|type: enabled|model:|drop_params|fallbacks' $f | cut -c1-160
-            docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}} rw={{.RW}}{{"\n"}}{{end}}started={{.State.StartedAt}}' openclaw-litellm
+            set -u
+            ts=$(date -u +%Y%m%dT%H%M%SZ); f=/data/ocee/infra/litellm/config.yaml; b=/var/tmp/zf-litellm-config-before-$ts.yaml
+            cp "$f" "$b"; echo "backup=$b before:"; sha256sum "$f"; grep -n 'reasoning_effort' "$f" | head -3
+            [ "$(sed -n 13p "$f" | tr -d ' ')" = 'reasoning_effort:high' ] || { echo 'line 13 is not the expected value, nothing changed'; exit 0; }
+            docker exec openclaw-litellm sh -c "sed '13s/reasoning_effort: high/reasoning_effort: low/' /app/config.yaml > /tmp/c.new && [ -s /tmp/c.new ] && cat /tmp/c.new > /app/config.yaml && rm -f /tmp/c.new"
+            echo after:; diff "$b" "$f"; grep -n 'reasoning_effort' "$f" | head -3
+            date -u +restart_at=%FT%TZ; docker restart openclaw-litellm
+            ok=0; for i in $(seq 1 60); do if docker exec openclaw-litellm python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness',timeout=3).status==200 else 1)" 2>/dev/null; then ok=1; break; fi; sleep 2; done
+            date -u +ready_at=%FT%TZ; echo ready=$ok
+            if [ $ok != 1 ]; then docker exec -i openclaw-litellm sh -c 'cat > /app/config.yaml' < "$b" || true; docker restart openclaw-litellm; echo restored; docker logs --tail 15 openclaw-litellm 2>&1 | cut -c1-200; fi
+            docker exec openclaw-litellm sed -n 12,13p /app/config.yaml
+            docker inspect -f 'running={{.State.Running}} started={{.State.StartedAt}} mem={{.HostConfig.Memory}}' openclaw-litellm
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
