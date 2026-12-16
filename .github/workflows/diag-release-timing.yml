@@ -15,13 +15,13 @@ jobs:
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
-            date -u +%FT%TZ; uptime
-            docker ps -a --format '{{.Names}}|{{.Status}}' | grep -v 'Up [0-9]* \(days\|weeks\)' | head -60
-            for c in $(docker ps -aq); do docker inspect -f '{{.State.StartedAt}}|{{.State.FinishedAt}}|{{.Name}}|{{.State.Status}}|oom={{.State.OOMKilled}}|rc={{.State.ExitCode}}|restarts={{.RestartCount}}' $c; done | sort -r | head -25
-            docker events --since 2026-12-16T13:05:00Z --until $(date -u +%FT%TZ) --filter type=container --format '{{.Time}} {{.Action}} {{.Actor.Attributes.name}} {{index .Actor.Attributes "exitCode"}}' | grep -v 'exec_\|health_status: healthy' | tail -40
-            docker logs --since 2026-12-16T13:10:00Z --until 2026-12-16T13:15:30Z openclaw-fleet-gateway 2>&1 | grep -i 'econnrefused\|und_err' | cut -c1-500 | head -4
-            docker logs --since 2026-12-16T13:14:10Z --until 2026-12-16T13:14:14Z openclaw-fleet-gateway 2>&1 | grep 'req-757' | cut -c1-900 | head -5
-            docker logs --since 2026-12-16T13:12:00Z --until 2026-12-16T13:12:10Z openclaw-litellm 2>&1 | cut -c1-400 | head -12
-            free -m | head -3
+            date -u +%FT%TZ
+            docker inspect -f '{{.Name}} mem={{.HostConfig.Memory}} swap={{.HostConfig.MemorySwap}} created={{.Created}} image={{.Config.Image}} pid={{.State.Pid}} id={{.Id}} restart={{.HostConfig.RestartPolicy.Name}}' openclaw-open-webui
+            docker inspect -f '{{json .HostConfig.Tmpfs}} {{json .HostConfig.ShmSize}}' openclaw-open-webui
+            docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.MemPerc}} {{.CPUPerc}} pids={{.PIDs}}' openclaw-open-webui openclaw-fleet-gateway openclaw-litellm
+            id=$(docker inspect -f '{{.Id}}' openclaw-open-webui); for f in /sys/fs/cgroup/system.slice/docker-$id.scope /sys/fs/cgroup/docker/$id; do [ -d $f ] && { echo $f; cat $f/memory.max $f/memory.peak $f/memory.events 2>/dev/null; grep -E '^(anon|file|shmem|kernel|slab) ' $f/memory.stat; }; done
+            docker exec openclaw-open-webui sh -c 'ps -o pid,ppid,rss,etime,comm 2>/dev/null | head -12; nproc; grep -c . /proc/1/status; echo workers=$UVICORN_WORKERS' 
+            echo == before; docker logs --timestamps --since 2026-12-16T13:13:40Z --until 2026-12-16T13:14:14Z openclaw-open-webui 2>&1 | cut -c1-230 | tail -45
+            echo == starts; docker logs --timestamps --since 2026-12-16T09:00:00Z openclaw-open-webui 2>&1 | grep -i 'Started server process\|Killed\|out of memory\|MemoryError' | cut -c1-200 | tail -10
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
