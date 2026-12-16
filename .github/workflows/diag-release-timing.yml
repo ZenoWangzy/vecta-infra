@@ -16,7 +16,9 @@ jobs:
           : > "$out"; setfacl -m u:zfworker:r "$out"
           {
             date -u +%FT%TZ
-            echo aW1wb3J0IHN5cyxqc29uLGNvbGxlY3Rpb25zCnVybD17fTsgYz1jb2xsZWN0aW9ucy5Db3VudGVyKCk7IGV4PVtdCmZvciBsIGluIHN5cy5zdGRpbjoKICAgIHRzLF8sYj1sLnBhcnRpdGlvbignICcpCiAgICB0cnk6IGo9anNvbi5sb2FkcyhiKQogICAgZXhjZXB0IEV4Y2VwdGlvbjogY29udGludWUKICAgIHI9ai5nZXQoJ3JlcUlkJykKICAgIHU9KGouZ2V0KCdyZXEnKSBvciB7fSkuZ2V0KCd1cmwnKQogICAgaWYgdTogdXJsW3JdPXUuc3BsaXQoJz8nKVswXQogICAgaWYgdXJsLmdldChyLCcnKSE9Jy9hcGkvaW50ZXJuYWwvdHJhY2UtZXZlbnRzJzogY29udGludWUKICAgIHN0PShqLmdldCgncmVzJykgb3Ige30pLmdldCgnc3RhdHVzQ29kZScpCiAgICBlPWouZ2V0KCdlcnInKSBvciB7fQogICAgaWYgc3Q6IGNbKHRzWzExOjE1XSsnMCcsc3QpXSs9MQogICAgaWYgKHN0IGFuZCBpbnQoc3QpPj00MDApIG9yIGUgb3IgKGouZ2V0KCdyZXNwb25zZVRpbWUnKSBvciAwKT4xOTAwOgogICAgICAgIGlmIGxlbihleCk8MTQ6IGV4LmFwcGVuZCgodHNbMTE6MjNdLHN0LHJvdW5kKGouZ2V0KCdyZXNwb25zZVRpbWUnKSBvciAwKSxzdHIoai5nZXQoJ21zZycpKVs6NjBdLGUuZ2V0KCd0eXBlJyksc3RyKGUuZ2V0KCdjb2RlJykpWzo0MF0pKQpwcmludChzb3J0ZWQoYy5pdGVtcygpKSk7IFtwcmludChlKSBmb3IgZSBpbiBleF0K | base64 -d > "$RUNNER_TEMP/pj.py"
-            timeout 90 docker logs --timestamps --since 2026-12-16T14:36:00Z openclaw-fleet-gateway 2>&1 | python3 "$RUNNER_TEMP/pj.py"
+            echo Y29uc3QgdD1wcm9jZXNzLmVudi5GUlVJVF9QTEFURk9STV9TRVJWSUNFX1RPS0VOfHwnJztjb25zdCBwPXQuc3BsaXQoJy4nKTtpZihwLmxlbmd0aCE9PTMpe2NvbnNvbGUubG9nKCd0b2tlbiBub3QgYSBKV1QsIHNldD0nKyh0Lmxlbmd0aD4wKSk7cHJvY2Vzcy5leGl0KDApfWNvbnN0IGM9SlNPTi5wYXJzZShCdWZmZXIuZnJvbShwWzFdLCdiYXNlNjR1cmwnKSk7Y29uc3QgZD14PT54P25ldyBEYXRlKHgqMTAwMCkudG9JU09TdHJpbmcoKTpudWxsO2NvbnN0IHRlbj1jLnRlbmFudElkc3x8Yy50ZW5hbnRfaWRzfHxbXTtjb25zb2xlLmxvZyhKU09OLnN0cmluZ2lmeSh7ZmllbGRzOk9iamVjdC5rZXlzKGMpLGF1ZDpjLmF1ZCxzY29wZTpjLnNjb3Blc3x8Yy5zY29wZSxpYXQ6ZChjLmlhdCksZXhwOmQoYy5leHApLHRlbmFudHM6dGVufSkpOw== | base64 -d > "$RUNNER_TEMP/pt.js"
+            docker exec -i fruit-v4-isolated-uat node - < "$RUNNER_TEMP/pt.js"
+            q="select 'fruit-tenant', tenant_id, count(*) from fruit.v4_employee_ledger_subjects group by 2 order by 2"
+            docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -U openclaw_poc -d openclaw_poc -At -F '|' -c "$q"
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
