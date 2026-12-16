@@ -14,32 +14,8 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
-          w() { docker exec -i openclaw-postgres psql -X -q -v ON_ERROR_STOP=1 -U openclaw_poc -d openclaw_poc -At -F '|' -c "$1"; }
-          probe() { docker exec $1 node -e "fetch('$2/internal/enterprise-mcp-ready',{signal:AbortSignal.timeout(8000)}).then(r=>console.log(r.status),()=>console.log('error'))"; }
-          one() {
-            c=$1; img=$(docker inspect -f '{{.Image}}' $c); id=$(docker inspect -f '{{.Id}}' $c)
-            base=$(docker inspect -f '{{json .Config.Healthcheck.Test}}' $c | grep -o 'http://127.0.0.1:[0-9]*' | head -1)
-            first=$(probe $c $base); t0=$(date +%s)
-            if [ "$first" != 200 ]; then docker restart -t 60 $c > /dev/null; echo "$c restart rc=$? before=$first"; fi
-            r=none
-            for i in $(seq 1 100); do r=$(probe $c $base 2>/dev/null); [ "$r" = 200 ] && break; sleep 3; done
-            t1=$(date +%s)
-            if [ "$r" = 200 ] && [ "$img" = "$good" ]; then
-              res=$(w "with roll as materialized (select pg_try_advisory_xact_lock(1615,1) ok), t as materialized (select shard_id, tenant_id from runtime_shards, roll where container_name='$c' and status='maintenance' and container_id='$id' and roll.ok for update of runtime_shards), g as materialized (select pg_try_advisory_xact_lock(hashtextextended('runtime-shard-route-gate:'||shard_id::text,0)) ok from t), p as materialized (select pg_try_advisory_xact_lock(hashtextextended('runtime-shard-place:'||tenant_id,0)) ok from t) update runtime_shards s set status='running', image='$good', last_error=null, updated_at=now() from t, g, p where s.shard_id=t.shard_id and g.ok and p.ok returning s.status")
-              [ -n "$res" ] || { sleep $((RANDOM % 5 + 1)); res=$(w "with roll as materialized (select pg_try_advisory_xact_lock(1615,1) ok), t as materialized (select shard_id, tenant_id from runtime_shards, roll where container_name='$c' and status='maintenance' and container_id='$id' and roll.ok for update of runtime_shards), g as materialized (select pg_try_advisory_xact_lock(hashtextextended('runtime-shard-route-gate:'||shard_id::text,0)) ok from t), p as materialized (select pg_try_advisory_xact_lock(hashtextextended('runtime-shard-place:'||tenant_id,0)) ok from t) update runtime_shards s set status='running', image='$good', last_error=null, updated_at=now() from t, g, p where s.shard_id=t.shard_id and g.ok and p.ok returning s.status"); }
-              echo "$c ready after $((t1-t0))s restored=$res"
-            else
-              echo "$c not ready after $((t1-t0))s last=$r unchanged"
-            fi
-          }
           {
-            date -u +%T
-            good=$(w "select image from runtime_shards where container_name='vecta-shard-t-f635af91-8df8475b'")
-            docker logs --since 20m vecta-shard-t-322f07c5-60daac07 2>&1 | grep -ai 'mcp' | sed -E 's/[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+/EMAIL/g; s/profiles\/[A-Za-z0-9_-]+/profiles\/X/g' | cut -c1-230 | tail -14
-            for c in $(w "select container_name from runtime_shards where status='maintenance' order by 1"); do one $c & done
-            wait
-            w "select status, count(*) from runtime_shards group by 1"
-            date -u +%T; docker inspect -f '{{.State.Health.Status}}' openclaw-fleet-gateway
-            docker logs --since 60s openclaw-fleet-gateway 2>&1 | grep -ac 'timeout exceeded when trying'
+            docker logs --timestamps --since 2026-12-16T12:27:30Z --until 2026-12-16T12:27:50Z openclaw-fleet-gateway 2>&1 | grep -a 'scenario-pack-releases\|"statusCode":403\|fruit-single' | cut -c1-600 | head -8
+            docker ps --format '{{.Names}} {{.Image}}' | grep -i 'nginx\|traefik\|caddy\|edge\|proxy' | head
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
