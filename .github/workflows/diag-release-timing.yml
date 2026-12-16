@@ -14,21 +14,18 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
-          p() { docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -U openclaw_poc -d "$1" -At -F '|' -c "$2"; }
           {
-            echo "## images"; docker ps --format '{{.Names}}' | grep -v postgres | while read -r c; do docker inspect -f '{{.Name}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$c"; done | cut -c1-110
-            echo "## demo accounts"; ids=$(paste -sd, /var/tmp/zf-trace-ids.txt | sed "s/,/','/g"); p openclaw_poc "select row_number() over (), s.container_name, s.status, a.routing_enabled from employee_shard_assignments a join runtime_shards s on s.shard_id=a.shard_id where a.employee_id in ('$ids')"
-            echo "## litellm"; l=$(docker ps --format '{{.Names}}' | grep -i litellm | head -1); echo "$l"
-            docker exec -i $l python3 - <<'PY'
-          import yaml,glob
-          for f in ['/app/config.yaml','/etc/litellm/config.yaml','/app/proxy_config.yaml']:
-              try: c=yaml.safe_load(open(f))
-              except Exception: continue
-              print(f,'drop_params',(c.get('litellm_settings') or {}).get('drop_params'),'fallbacks',(c.get('litellm_settings') or {}).get('fallbacks') or (c.get('router_settings') or {}).get('fallbacks'))
-              for m in c['model_list']:
-                  b=m['litellm_params']
-                  print(m['model_name'],b.get('model'),'extra_body=',{k:v for k,v in (b.get('extra_body') or {}).items() if k in('thinking','reasoning_effort')},'top=',b.get('reasoning_effort'),b.get('thinking'))
+            for l in openclaw-litellm openclaw-fruit-litellm; do echo "## $l"; docker exec -i $l python3 - <<'PY'
+          import yaml
+          c=yaml.safe_load(open('/app/config.yaml'))
+          s=c.get('litellm_settings') or {}
+          print('drop_params',s.get('drop_params'))
+          print('fallbacks',str(s.get('fallbacks') or (c.get('router_settings') or {}).get('fallbacks'))[:280])
+          for m in c['model_list']:
+              b=m['litellm_params']; e=b.get('extra_body') or {}
+              print(m['model_name'],b.get('model'),'effort=',e.get('reasoning_effort'),'thinking=',e.get('thinking'),'top=',b.get('reasoning_effort'))
           PY
-            echo "## calls 07:23-07:29Z"; p litellm_gateway "select to_char(\"startTime\",'HH24:MI:SS.MS'), round(extract(epoch from (\"endTime\"-\"startTime\"))*1000), model, model_group, status, prompt_tokens, completion_tokens, metadata::jsonb->>'attempted_fallbacks', metadata::jsonb->>'attempted_retries', left(metadata::jsonb#>>'{error_information,error_code}',20), left(metadata::jsonb#>>'{error_information,error_message}',160) from \"LiteLLM_SpendLogs\" where \"startTime\" between '2026-12-16 07:23' and '2026-12-16 07:29' order by 1 limit 60"
+            done
+            docker ps --format '{{.Names}}' | grep '^vecta-shard-t-f635af91' | head -1 | while read -r c; do docker exec $c sh -c 'grep -rhoE "https?://[a-z0-9.-]*litellm[a-z0-9.-]*(:[0-9]+)?" /data/vecta/hermes/config.yaml | sort | uniq -c'; done
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
