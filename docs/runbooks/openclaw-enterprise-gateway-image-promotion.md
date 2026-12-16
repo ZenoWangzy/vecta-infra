@@ -567,13 +567,14 @@ unshallows the existing cache from `/data/ocee` on its first run, then advances
 the image workflow's exact-SHA depth-1 fetch needs a complete selected tree,
 and a filtered cache cannot serve that local fetch.
 
-Both Vecta source steps in `mypc-release.yml` call
-`scripts/fetch-vecta-source.sh --with-main-history`; it fetches main's history
-from the runner cache and fetches a selected SHA from GitHub only when it is
-missing from that cache. `scripts/release/changed-images.mjs` compares the
-previous successful Deployment SHA with the selected SHA locally. The image
-workflow calls the same helper without the history option and keeps its
-depth-1 exact-SHA cache fetch.
+The release and image workflows no longer read that cache (2026-12-16).
+`scripts/fetch-vecta-source.sh` keeps its own bare clone,
+`/home/github-runner/.cache/vecta-release-source.git`, with main's full history.
+It asks GitHub for the new commits only when the selected SHA is not on the
+cached main, then makes a hard-linked local clone. A release can start right
+after a merge, before Postsubmit publishes the other cache: release run
+49751834610 spent 73 s on two GitHub fetches because that cache was one merge
+behind. The deploy step rewrites the VectA URL to the same clone.
 
 The timer runs on `mypc`; its unit invokes
 `/usr/local/sbin/warm-vecta-source-cache.sh`. The runner host units and scripts

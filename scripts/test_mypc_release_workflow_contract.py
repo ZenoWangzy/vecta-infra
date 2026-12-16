@@ -540,7 +540,7 @@ def main() -> None:
     for job_name in ("validate", "deploy"):
         fetch_steps = [
             step for step in steps_for(release, job_name)
-            if "bash scripts/fetch-vecta-source.sh --with-main-history" in str(step.get("run", ""))
+            if "bash scripts/fetch-vecta-source.sh" in str(step.get("run", ""))
         ]
         assert len(fetch_steps) == 1, f"{job_name} must fetch VectA source and main history with the shared script"
 
@@ -584,7 +584,7 @@ def main() -> None:
         str(step.get("run", "")) for step in steps_for(release, "deploy")
         if step.get("name") == "Deploy or print dry-run plan"
     )
-    require("cache=/home/github-runner/.cache/vecta-main.git", deploy_run)
+    require("cache=/home/github-runner/.cache/vecta-release-source.git", deploy_run)
     require('export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0="url.$cache.insteadOf"', deploy_run)
     require(f"GIT_CONFIG_VALUE_0={GITHUB_VECTA}", deploy_run)
     # insteadOf also rewrites pushes (#135 sent release pushes into the cache). Pushes must go back to GitHub,
@@ -594,7 +594,7 @@ def main() -> None:
     assert deploy_run.index("GIT_CONFIG_COUNT") < deploy_run.index("bash vecta/scripts/release/mypc-release.sh")
     git_mechanism_proof()
     credential_fill_proof()
-    require('cache="/home/github-runner/.cache/vecta-main.git"', FETCH_SCRIPT_PATH.read_text())
+    require('cache="/home/github-runner/.cache/vecta-release-source.git"', FETCH_SCRIPT_PATH.read_text())
     assert "git config --global" not in RELEASE and "extraheader" not in RELEASE
     print("mypc release workflow contract: PASS")
 
