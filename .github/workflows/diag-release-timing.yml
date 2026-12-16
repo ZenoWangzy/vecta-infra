@@ -14,18 +14,9 @@ jobs:
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
           : > "$out"; setfacl -m u:zfworker:r "$out"
+          p() { docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -U openclaw_poc -d "$1" -At -F '|' -c "$2"; }
           {
-            for l in openclaw-litellm openclaw-fruit-litellm; do echo "## $l"; docker exec -i $l python3 - <<'PY'
-          import yaml
-          c=yaml.safe_load(open('/app/config.yaml'))
-          s=c.get('litellm_settings') or {}
-          print('drop_params',s.get('drop_params'))
-          print('fallbacks',str(s.get('fallbacks') or (c.get('router_settings') or {}).get('fallbacks'))[:280])
-          for m in c['model_list']:
-              b=m['litellm_params']; e=b.get('extra_body') or {}
-              print(m['model_name'],b.get('model'),'effort=',e.get('reasoning_effort'),'thinking=',e.get('thinking'),'top=',b.get('reasoning_effort'))
-          PY
-            done
-            docker ps --format '{{.Names}}' | grep '^vecta-shard-t-f635af91' | head -1 | while read -r c; do docker exec $c sh -c 'grep -rhoE "https?://[a-z0-9.-]*litellm[a-z0-9.-]*(:[0-9]+)?" /data/vecta/hermes/config.yaml | sort | uniq -c'; done
+            p litellm_gateway "select to_char(\"startTime\",'HH24:MI:SS'), completion_tokens, coalesce(metadata::jsonb#>>'{usage_object,completion_tokens_details,reasoning_tokens}','null'), coalesce(metadata::jsonb#>>'{usage_object,completion_tokens_details}','null') from \"LiteLLM_SpendLogs\" where \"startTime\" between '2026-12-16 07:23' and '2026-12-16 07:29' order by 1"
+            echo "## by hour"; p litellm_gateway "select to_char(date_trunc('hour',\"startTime\"),'HH24'), count(*), count(*) filter (where (metadata::jsonb#>>'{usage_object,completion_tokens_details,reasoning_tokens}')::int > 0), round(avg((metadata::jsonb#>>'{usage_object,completion_tokens_details,reasoning_tokens}')::numeric)), round(avg(completion_tokens)) from \"LiteLLM_SpendLogs\" where \"startTime\" >= '2026-12-16 00:00' and status='success' group by 1 order by 1"
           } >> "$out" 2>&1
           echo "lines $(wc -l < "$out")"
