@@ -585,14 +585,3 @@ jobs:
           node scripts/build-push-production-images.mjs
         env:
           NEXUS_ADMIN_PASSWORD: ${{ secrets.MYPC_NEXUS_ADMIN_PASSWORD }}
-
-      - name: Keep mypc Docker build cache under 60 GB
-        if: always()
-        run: |
-          set -euo pipefail
-          exec 9>/var/lib/vecta-docker-lock/build.lock
-          if ! flock -n 9; then
-            echo "production image build holds Docker lock; skipping cache prune"
-            exit 0
-          fi
-          docker buildx prune --builder default --force --max-used-space 60gb

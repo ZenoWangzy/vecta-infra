@@ -282,24 +282,15 @@ def assert_static_contract(workflow: str) -> None:
     assert "ddns.net" not in workflow
     assert "PROXY_USERNAME" not in workflow
     assert "PROXY_PASSWORD" not in workflow
-    prune_script = extract_step_script(
-        workflow, "Keep mypc Docker build cache under 60 GB"
-    )
-    assert "if: always()" in workflow
-    assert (
-        "docker buildx prune --builder default --force --max-used-space 60gb"
-        in prune_script
-    )
-    assert "docker builder prune" not in prune_script
+    assert "buildx prune" not in workflow
+    assert "builder prune" not in workflow
     assert "DOCKER_CACHE_PRUNE_UNTIL" not in workflow
     image_build_script = extract_step_script(workflow, "Build and push production images")
     docker_build_lock = "/var/lib/vecta-docker-lock/build.lock"
     # The source builder holds this lock around its worker pool. An outer
     # workflow flock would deadlock its second open of the same lock file.
     assert "flock 9" not in image_build_script
-    assert f"exec 9>{docker_build_lock}" in prune_script
-    assert "if ! flock -n 9; then" in prune_script
-    assert "production image build holds Docker lock; skipping cache prune" in prune_script
+    assert docker_build_lock not in workflow
     assert (
         'docker login "$DOCKER_BASE_IMAGE_SOURCE_REGISTRY" -u admin --password-stdin'
         in image_build_script

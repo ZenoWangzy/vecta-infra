@@ -412,7 +412,7 @@ If empty, build first via `vecta-infra`'s `.github/workflows/build-mypc-images.y
 
 - `source_sha`: the full 40-char SHA selected in §1.
 - `source_branch`: `main` (only accepted value).
-- Docker BuildKit cache prunes to a 60 GB maximum after each build.
+- No step prunes the BuildKit cache after a build. A 60 GB limit on a host with 175 GB of build cache removed the layers of the build that had just ended, so the next build had no cache hit. BuildKit's own limits apply: it keeps 157 GiB of disk space free.
 - `image_names`: empty (builds all contract images).
 
 Dispatch: `gh workflow run build-mypc-images.yml -R ZenoWangzy/vecta-infra -f source_sha=<sha> -f source_branch=main`.
