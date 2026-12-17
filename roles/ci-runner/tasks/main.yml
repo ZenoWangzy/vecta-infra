@@ -4,7 +4,56 @@
     that:
       - ci_rootless_docker_users | map(attribute='name') | sort == ['vecta-ci', 'vecta-ci-2']
       - ci_rootless_docker_users | map(attribute='uid') | select('equalto', 0) | list | length == 0
-    fail_msg: Rootless Docker proxy changes may target only vecta-ci and vecta-ci-2.
+    fail_msg: CI runner resource changes may target only vecta-ci and vecta-ci-2.
+  tags: [cpu-priority]
+
+- name: Ensure CI user slice CPU weight drop-in directories exist
+  ansible.builtin.file:
+    path: "/etc/systemd/system/user-{{ item.uid }}.slice.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ ci_rootless_docker_users }}"
+  tags: [cpu-priority]
+
+- name: Set a lower CPU weight for CI user slices
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/user-{{ item.uid }}.slice.d/90-vecta-ci-cpu-weight.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Slice]
+      CPUWeight=20
+  loop: "{{ ci_rootless_docker_users }}"
+  register: ci_rootless_docker_cpu_weight_dropins
+  tags: [cpu-priority]
+
+- name: Reload systemd after CI CPU weight changes
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - daemon-reload
+  changed_when: false
+  when:
+    - ci_rootless_docker_cpu_weight_dropins.changed
+    - not ansible_check_mode
+  tags: [cpu-priority]
+
+- name: Apply CI CPU weights to active user slices
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - set-property
+      - --runtime
+      - "user-{{ item.uid }}.slice"
+      - CPUWeight=20
+  loop: "{{ ci_rootless_docker_users }}"
+  when:
+    - ci_rootless_docker_cpu_weight_dropins.changed
+    - not ansible_check_mode
+  tags: [cpu-priority]
 
 - name: Ensure rootless Docker service drop-in directories exist
   ansible.builtin.file:

@@ -8,6 +8,7 @@
     - name: Require explicit mypc change approval
       ansible.builtin.assert:
         that: [mypc_deploy_enabled | default(false) | bool]
+      tags: [cpu-priority]
 
   roles:
     - role: ci-runner
