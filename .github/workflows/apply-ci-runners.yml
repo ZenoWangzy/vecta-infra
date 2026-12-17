@@ -1,0 +1,123 @@
+name: Apply CI runner CPU priority
+
+"on":
+  workflow_dispatch:
+    inputs:
+      apply:
+        type: boolean
+        required: false
+        default: false
+        description: Apply the CPU priority changes; otherwise show a check-mode diff
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mypc-production-release-v1
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    if: >-
+      github.repository == 'ZenoWangzy/vecta-infra' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, mypc, prod-build]
+    environment: production
+    timeout-minutes: 20
+    env:
+      DEPLOY_HOST: root@127.0.0.1
+      APPLY: ${{ inputs.apply }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preflight root SSH to the runner
+        run: |
+          set -euo pipefail
+          runner_user="$(id -un)"
+          host="${DEPLOY_HOST#*@}"
+          printf '::add-mask::%s\n' "$DEPLOY_HOST"
+          printf '::add-mask::%s\n' "$host"
+          command -v ssh >/dev/null || {
+            echo "runner user '$runner_user' needs openssh-client installed to use the existing root SSH setup" >&2
+            exit 78
+          }
+          ssh -o BatchMode=yes -o ConnectTimeout=5 "$DEPLOY_HOST" true >/dev/null 2>&1 || {
+            echo "runner user '$runner_user' must authorize its existing SSH key for the root target" >&2
+            exit 78
+          }
+
+      - name: Install pinned Ansible if missing
+        run: |
+          set -euo pipefail
+          if ! command -v ansible-playbook >/dev/null 2>&1; then
+            ansible_env="$RUNNER_TEMP/ansible"
+            python3 -m venv "$ansible_env"
+            "$ansible_env/bin/python" -m pip install --disable-pip-version-check --no-input \
+              "ansible-core==2.19.13"
+            echo "$ansible_env/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Write runtime inventory
+        id: inventory
+        run: |
+          set -euo pipefail
+          host="${DEPLOY_HOST#*@}"
+          user="${DEPLOY_HOST%@*}"
+          [[ "$user" == root && -n "$host" && "$DEPLOY_HOST" == "$user@$host" ]] || {
+            echo 'the configured deployment target is invalid' >&2
+            exit 78
+          }
+          printf '::add-mask::%s\n' "$DEPLOY_HOST"
+          printf '::add-mask::%s\n' "$host"
+          inventory="$RUNNER_TEMP/mypc-ci-runners.ini"
+          printf '[mypc]\nci-runner-target ansible_host=%s ansible_user=%s\n' \
+            "$host" "$user" > "$inventory"
+          chmod 600 "$inventory"
+          printf 'path=%s\n' "$inventory" >> "$GITHUB_OUTPUT"
+
+      - name: Apply or check CPU priority
+        env:
+          INVENTORY: ${{ steps.inventory.outputs.path }}
+        run: |
+          set -euo pipefail
+          ansible_args=(
+            --inventory inventories/mypc/hosts.ini
+            --inventory "$INVENTORY"
+            --limit ci-runner-target
+            --ssh-common-args='-o BatchMode=yes -o ConnectTimeout=5'
+            --tags cpu-priority
+            --extra-vars mypc_deploy_enabled=true
+          )
+          if [[ "$APPLY" != true ]]; then
+            ansible_args+=(--check --diff)
+          fi
+          ansible-playbook "${ansible_args[@]}" playbooks/mypc-ci-runners.yml
+
+      - name: Print CI user slice CPU weights
+        if: inputs.apply
+        run: |
+          set -euo pipefail
+          mapfile -t uids < <(sed -n '/^ci_rootless_docker_users:/,/^[^[:space:]-]/ s/^[[:space:]]*uid:[[:space:]]*//p' inventories/mypc/group_vars/mypc.yml)
+          [[ "${#uids[@]}" -eq 2 ]] || {
+            echo 'expected exactly two CI user slice UIDs in inventory' >&2
+            exit 78
+          }
+          printf '::add-mask::%s\n' "$DEPLOY_HOST"
+          printf '::add-mask::%s\n' "${DEPLOY_HOST#*@}"
+          for uid in "${uids[@]}"; do
+            [[ "$uid" =~ ^[0-9]+$ ]] || {
+              echo 'CI user slice UID is invalid' >&2
+              exit 78
+            }
+            weight="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$DEPLOY_HOST" \
+              "systemctl show -p CPUWeight --value user-${uid}.slice" 2>/dev/null)" || {
+              echo 'CPUWeight query failed' >&2
+              exit 1
+            }
+            [[ "$weight" =~ ^[0-9]+$ ]] || {
+              echo 'CPUWeight query returned an invalid value' >&2
+              exit 1
+            }
+            printf 'user-%s.slice CPUWeight=%s\n' "$uid" "$weight"
+          done
