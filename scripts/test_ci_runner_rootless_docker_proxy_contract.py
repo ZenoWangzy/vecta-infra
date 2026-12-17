@@ -19,6 +19,12 @@ def main() -> None:
     assert "scope: user" in tasks
     assert "become_user:" in tasks
     assert "DOCKER_HOST: \"unix:///run/user/{{ item.uid }}/docker.sock\"" in tasks
+    assert "/etc/systemd/system/user-{{ item.uid }}.slice.d/90-vecta-ci-cpu-weight.conf" in tasks
+    assert "CPUWeight=20" in tasks
+    assert "- set-property\n      - --runtime\n      - \"user-{{ item.uid }}.slice\"" in tasks
+    assert "ci_rootless_docker_cpu_weight_dropins.changed" in tasks
+    assert "tags: [cpu-priority]" in tasks
+    assert "tags: [cpu-priority]" in playbook
     assert "/var/run/docker.sock" not in tasks
     assert "docker group" not in (inventory + tasks + playbook).lower()
     assert "mypc_deploy_enabled | default(false) | bool" in playbook
