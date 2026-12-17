@@ -12,56 +12,65 @@ jobs:
         run: |
           set +x
           set +e
+          set -o pipefail
           umask 077
           out="/var/tmp/zf-diag-$GITHUB_RUN_ID.txt"
-          { : > "$out"; } >/dev/null 2>&1
-          rc=$?
-          if [ "$rc" -eq 0 ]; then
-            setfacl -m u:zfworker:r "$out" >> "$out" 2>&1
-            rc=$?
+          exec 3>&1
+          : > "$out" 2>/dev/null
+          open_rc=$?
+          if [ "$open_rc" -ne 0 ]; then
+            printf '0\n' >&3
+            exit "$open_rc"
           fi
-          if [ "$rc" -eq 0 ]; then
-            timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -q -U openclaw_poc -d openclaw_poc -At -F '|' >> "$out" 2>&1 <<'SQL'
-          \set ON_ERROR_STOP on
-          \echo tenant_scenario_pack_installs_columns
-          SELECT table_schema, ordinal_position, column_name, data_type, is_nullable
-          FROM information_schema.columns
-          WHERE table_name = 'tenant_scenario_pack_installs'
-          ORDER BY table_schema, ordinal_position;
-          SELECT CASE WHEN EXISTS (
-            SELECT 1
-            FROM information_schema.columns
-            WHERE table_schema = current_schema()
-              AND table_name = 'tenant_scenario_pack_installs'
-              AND column_name = 'updated_at'
-          ) THEN 'true' ELSE 'false' END AS has_updated_at
-          \gset
-          \if :has_updated_at
-          \set install_updated_at_expr i.updated_at::text
-          \else
-          \set install_updated_at_expr NULL::text
-          \endif
-          \echo fruit_installs
-          SELECT i.tenant_id, p.pack_key, i.install_scope, i.status, v.version, :install_updated_at_expr AS updated_at
-          FROM tenant_scenario_pack_installs AS i
-          JOIN scenario_packs AS p ON p.id = i.scenario_pack_id
-          LEFT JOIN scenario_pack_versions AS v ON v.id = i.installed_version_id
-          WHERE p.pack_key LIKE 'fruit%'
-          ORDER BY i.tenant_id, p.pack_key;
-          \echo newest_fruit_versions
-          SELECT p.pack_key, p.status, v.version, v.status, v.created_at
-          FROM scenario_pack_versions AS v
-          JOIN scenario_packs AS p ON p.id = v.scenario_pack_id
-          WHERE p.pack_key LIKE 'fruit%'
-          ORDER BY v.created_at DESC, v.id DESC
-          LIMIT 8;
-          SQL
-            rc=$?
-          fi
-          lines=$(wc -l 2>/dev/null < "$out" | tr -d '[:space:]')
+          exec >> "$out" 2>&1
+          rc=0
+          record_failure() {
+            if [ "$1" -ne 0 ] && [ "$rc" -eq 0 ]; then
+              rc="$1"
+            fi
+            return 0
+          }
+          gateway='openclaw-fleet-gateway'
+          fruit='vecta-fruit-industry-pack-canary'
+          admin='openclaw-admin-console'
+          timeout 60 setfacl -m u:zfworker:r "$out"
+          record_failure "$?"
+          for container in "$gateway" "$fruit" "$admin"; do
+            printf 'inspect %s\n' "$container"
+            timeout 60 docker inspect -f '{{.Name}}|{{.RestartCount}}|{{.State.Status}}|{{.State.StartedAt}}|{{.State.FinishedAt}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.HostConfig.Memory}}|{{.HostConfig.RestartPolicy.Name}}|{{.Image}}' "$container"
+            record_failure "$?"
+          done
+          event_format='{{.Time}}|{{.Action}}|{{.Actor.Attributes.name}}|{{.Actor.Attributes.exitCode}}'
+          for container in "$gateway" "$fruit" "$admin"; do
+            printf 'events %s\n' "$container"
+            events="$(timeout 60 docker events --since 2026-12-16T18:40:00Z --until now --filter type=container --filter "container=$container" --filter event=die --filter event=oom --filter event=kill --filter event=start --format "$event_format")"
+            event_rc=$?
+            record_failure "$event_rc"
+            if [ -n "$events" ]; then
+              printf '%s\n' "$events"
+            fi
+            while IFS='|' read -r event_time action event_name exit_code; do
+              if [ "$action" = die ] && [ -n "$event_time" ]; then
+                printf 'gateway logs before die container=%s time=%s exitCode=%s\n' "$event_name" "$event_time" "$exit_code"
+                timeout 60 docker logs --timestamps --since 2026-12-16T18:40:00Z --until "$event_time" "$gateway" 2>&1 | timeout 60 tail -n 60 | timeout 60 cut -c 1-300
+                record_failure "$?"
+              fi
+            done <<< "$events"
+          done
+          printf 'free -m\n'
+          timeout 60 free -m
+          record_failure "$?"
+          printf 'uptime\n'
+          timeout 60 uptime
+          record_failure "$?"
+          printf 'docker stats\n'
+          timeout 60 docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}' "$gateway" "$fruit" "$admin"
+          record_failure "$?"
+          lines=$(wc -l 2>/dev/null < "$out")
           count_rc=$?
+          lines="${lines//[[:space:]]/}"
           if [ "$count_rc" -ne 0 ]; then
             lines=0
           fi
-          printf 'lines %s\n' "$lines"
+          printf '%s\n' "$lines" >&3
           exit "$rc"
