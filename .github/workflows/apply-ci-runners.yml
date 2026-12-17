@@ -29,7 +29,25 @@ jobs:
       DEPLOY_HOST: root@127.0.0.1
       APPLY: ${{ inputs.apply }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout infra release contract
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "GITHUB_SHA must be a full lowercase Git SHA" >&2; exit 1; }
+          target="${GITHUB_WORKSPACE:?}"
+          # actions/checkout has no slow-link retry: one 30 s stall killed runs 44391317843 and 44417360328.
+          find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          # The fetch script lives in the infra checkout it fetches, so bootstrap it at GITHUB_SHA first (bounded curl).
+          # The bootstrap goes to api.github.com, which mypc reaches directly; the script then picks its own proxy route.
+          boot="$(mktemp)"
+          trap 'rm -f "$boot"' EXIT
+          curl -fsSL --retry 3 --retry-delay 10 --connect-timeout 30 --max-time 60 \
+            --config <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github.raw+json"\n' "$FETCH_TOKEN") \
+            -o "$boot" "https://api.github.com/repos/ZenoWangzy/vecta-infra/contents/scripts/resilient-fetch.sh?ref=$GITHUB_SHA"
+          bash "$boot" https://github.com/ZenoWangzy/vecta-infra.git "$GITHUB_SHA" "$target"
+          test "$(git -C "$target" rev-parse HEAD)" = "$GITHUB_SHA"
+          [ -z "$(git -C "$target" status --porcelain --untracked-files=all)" ]
 
       - name: Preflight root SSH to the runner
         run: |
@@ -48,13 +66,19 @@ jobs:
           }
 
       - name: Install pinned Ansible if missing
+        env:
+          PIP_INDEX_URL: >-
+            http://127.0.0.1:8081/repository/vecta-pypi-proxy/simple/
         run: |
           set -euo pipefail
           if ! command -v ansible-playbook >/dev/null 2>&1; then
             ansible_env="$RUNNER_TEMP/ansible"
             python3 -m venv "$ansible_env"
-            "$ansible_env/bin/python" -m pip install --disable-pip-version-check --no-input \
-              "ansible-core==2.19.13"
+            if ! "$ansible_env/bin/python" -m pip install --disable-pip-version-check --no-input \
+              "ansible-core==2.19.13" >/dev/null 2>&1; then
+              echo 'pinned Ansible installation failed through the runner PyPI mirror' >&2
+              exit 1
+            fi
             echo "$ansible_env/bin" >> "$GITHUB_PATH"
           fi
 
