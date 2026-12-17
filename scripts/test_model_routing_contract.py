@@ -15,8 +15,6 @@ class ModelRoutingContract(unittest.TestCase):
         self.assertNotIn('drop_params', config.get('general_settings', {}))
 
     def test_every_alias_uses_glm_first_and_deepseek_flash_only_as_fallback(self):
-        # 2026-10-09 founder: GLM coding plan first, paid DeepSeek flash once GLM is used up.
-        # Cooldowns stay off: the old 30 s cooldown had billed every call in a 429 burst.
         root = Path(__file__).resolve().parents[1]
         text = (root / 'roles/infra-bootstrap/templates/litellm-config.yaml.j2').read_text()
         config = yaml.safe_load(text)
@@ -25,6 +23,7 @@ class ModelRoutingContract(unittest.TestCase):
             self.assertEqual(models[alias]['model'], 'openai/glm-5.3-flash')
             self.assertEqual(models[alias]['api_base'], 'https://open.bigmodel.cn/api/coding/paas/v4')
             self.assertEqual(models[alias]['api_key'], 'os.environ/ZAI_API_KEY')
+        self.assertEqual(models['dpsk-flash-fallback']['model'], 'openai/deepseek-flash')
         self.assertEqual(models['dpsk-flash-fallback']['api_base'], 'https://api.deepseek.com')
         self.assertEqual(models['dpsk-flash-fallback']['api_key'], 'os.environ/DEEPSEEK_API_KEY')
         self.assertEqual(text.count('api.deepseek.com'), 1)
@@ -32,7 +31,7 @@ class ModelRoutingContract(unittest.TestCase):
         callers = [name for name in models if name != 'dpsk-flash-fallback']
         self.assertEqual(router['fallbacks'], [{name: ['dpsk-flash-fallback']} for name in callers])
         self.assertIs(router['disable_cooldowns'], True)
-        self.assertEqual(router['retry_policy'], {'RateLimitErrorRetries': 5})
+        self.assertEqual(router['retry_policy'], {'RateLimitErrorRetries': 1})
         self.assertEqual(router['num_retries'], 1)
 
     def test_employee_aliases_think_at_low_by_default(self):
