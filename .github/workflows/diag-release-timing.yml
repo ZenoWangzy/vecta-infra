@@ -31,45 +31,11 @@ jobs:
             return 0
           }
           gateway='openclaw-fleet-gateway'
-          fruit='vecta-fruit-industry-pack-canary'
-          admin='openclaw-admin-console'
           timeout 60 setfacl -m u:zfworker:r "$out"
           record_failure "$?"
-          for container in "$gateway" "$fruit" "$admin"; do
-            printf 'inspect %s\n' "$container"
-            timeout 60 docker inspect -f '{{.Name}}|{{.RestartCount}}|{{.State.Status}}|{{.State.StartedAt}}|{{.State.FinishedAt}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.HostConfig.Memory}}|{{.HostConfig.RestartPolicy.Name}}|{{.Image}}' "$container"
-            record_failure "$?"
-          done
-          event_format='{{.Time}}|{{.Action}}|{{.Actor.Attributes.name}}|{{.Actor.Attributes.exitCode}}'
-          event_until="$(timeout 60 date -u +%Y-%m-%dT%H:%M:%SZ)"
-          event_until_rc=$?
-          record_failure "$event_until_rc"
-          if [ "$event_until_rc" -eq 0 ] && [ -n "$event_until" ]; then
-            for container in "$gateway" "$fruit" "$admin"; do
-              printf 'events %s\n' "$container"
-              events="$(timeout 60 docker events --since 2026-12-16T18:40:00Z --until "$event_until" --filter type=container --filter "container=$container" --filter event=die --filter event=oom --filter event=kill --filter event=start --format "$event_format")"
-              event_rc=$?
-              record_failure "$event_rc"
-              if [ -n "$events" ]; then
-                printf '%s\n' "$events"
-              fi
-              while IFS='|' read -r event_time action event_name exit_code; do
-                if [ "$action" = die ] && [ -n "$event_time" ]; then
-                  printf 'gateway logs before die container=%s time=%s exitCode=%s\n' "$event_name" "$event_time" "$exit_code"
-                  timeout 60 docker logs --timestamps --since 2026-12-16T18:40:00Z --until "$event_time" "$gateway" 2>&1 | timeout 60 tail -n 60 | timeout 60 cut -c 1-300
-                  record_failure "$?"
-                fi
-              done <<< "$events"
-            done
-          fi
-          printf 'free -m\n'
-          timeout 60 free -m
+          timeout 60 docker logs --timestamps --since 2026-12-17T01:45:30Z --until 2026-12-17T01:47:00Z "$gateway" 2>&1 | timeout 60 awk 'NR <= 400 { print substr($0, 1, 400) }'
           record_failure "$?"
-          printf 'uptime\n'
-          timeout 60 uptime
-          record_failure "$?"
-          printf 'docker stats\n'
-          timeout 60 docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}' "$gateway" "$fruit" "$admin"
+          timeout 60 docker logs --timestamps "$gateway" 2>&1 | timeout 60 awk '/uncaught|unhandled|SIGTERM|shutdown|shutting down|process[.]exit|Server listening/ { if (matched < 100) { print; matched++ } }'
           record_failure "$?"
           lines=$(wc -l 2>/dev/null < "$out")
           count_rc=$?
