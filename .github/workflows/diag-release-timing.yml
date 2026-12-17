@@ -31,10 +31,199 @@ jobs:
             return 0
           }
           gateway='openclaw-fleet-gateway'
+          fruit='vecta-fruit-industry-pack-canary'
           timeout 60 setfacl -m u:zfworker:r "$out"
           record_failure "$?"
-          timeout 60 docker logs --timestamps --since 2026-12-17T01:46:12Z --until 2026-12-17T01:46:34Z "$gateway" 2>&1 | timeout 60 awk '!/personal-work-events|employeeId|errors:|channelFailures|circuit breaker/ { if (printed < 400) { print substr($0, 1, 600); printed++ } }'
+
+          printf 'shard_containers\n'
+          printf 'name|image12|status|health|started_at|restart_count\n'
+          shard_names=$(timeout 60 docker ps -a --format '{{.Names}}' | awk 'index($0, "vecta-shard-") == 1')
           record_failure "$?"
+          while IFS= read -r container; do
+            if [ -n "$container" ]; then
+              timeout 60 docker inspect -f '{{.Name}}|{{.Image}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.State.StartedAt}}|{{.RestartCount}}' "$container" | awk -F '|' '{ name = $1; sub(/^\//, "", name); printf "%s|%s|%s|%s|%s|%s\n", name, substr($2, 8, 12), $3, $4, $5, $6 }'
+              record_failure "$?"
+            fi
+          done <<< "$shard_names"
+          timeout 60 docker logs --timestamps "$gateway" 2>/dev/null | timeout 60 awk '
+            index($0, "shard") {
+              count++
+              lines[count % 40] = substr($0, 1, 300)
+            }
+            END {
+              first = count > 40 ? count - 39 : 1
+              for (i = first; i <= count; i++) print lines[i % 40]
+            }
+          '
+          record_failure "$?"
+
+          printf 'fruit_migration_journal\n'
+          timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -q -U openclaw_poc -d openclaw_poc -At -F '|' <<'SQL'
+          \set ON_ERROR_STOP on
+          SELECT expected.tag, journal.id, journal.hash, journal.created_at
+          FROM (VALUES
+            ('0350_v4_pending_digest_responsibility', 1797428152148::bigint),
+            ('0351_v4_document_trail_indexes', 1797428153148),
+            ('0360_v4_cash_unallocated', 1797428154148)
+          ) AS expected(tag, created_at)
+          LEFT JOIN fruit_meta.__drizzle_migrations AS journal ON journal.created_at = expected.created_at
+          ORDER BY expected.created_at, journal.id;
+          \echo fruit_0351_indexes
+          WITH expected(index_name) AS (VALUES
+            ('v4_documents_tenant_subject_doc_no_idx'),
+            ('v4_inventory_events_tenant_subject_source_ref_idx'),
+            ('v4_movement_lines_tenant_sku_location_lot_unit_idx'),
+            ('v4_movement_lines_tenant_lot_sku_event_idx')
+          )
+          SELECT expected.index_name, COALESCE(index_row.indisvalid, false)
+          FROM expected
+          LEFT JOIN pg_namespace AS schema_row ON schema_row.nspname = 'fruit'
+          LEFT JOIN pg_class AS relation_row ON relation_row.relnamespace = schema_row.oid AND relation_row.relname = expected.index_name
+          LEFT JOIN pg_index AS index_row ON index_row.indexrelid = relation_row.oid
+          ORDER BY expected.index_name;
+          SQL
+          record_failure "$?"
+
+          timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' openclaw-postgres psql -X -q -U openclaw_poc -d openclaw_poc -At -F '|' 2>/dev/null <<'SQL' | timeout 60 awk '
+            {
+              if (!rows_found && /^[^[:space:]]/ && /actual rows=/ && match($0, /actual rows=[0-9]+/)) {
+                row_count = substr($0, RSTART + 12, RLENGTH - 12)
+                rows_found = 1
+              }
+              if (/^Planning Time:/ || /^Execution Time:/) print
+            }
+            END {
+              if (rows_found) printf "rows %s\n", row_count
+            }
+          '
+          \set ON_ERROR_STOP on
+          BEGIN READ ONLY;
+          SELECT ranked_ledger.tenant_id, ranked_ledger.ledger_subject_id
+          FROM (
+            SELECT event_row.tenant_id, event_row.ledger_subject_id
+            FROM fruit.v4_movement_lines AS movement_line
+            JOIN fruit.v4_inventory_events AS event_row
+              ON event_row.tenant_id = movement_line.tenant_id AND event_row.id = movement_line.event_id
+            GROUP BY event_row.tenant_id, event_row.ledger_subject_id
+            ORDER BY count(*) DESC, event_row.tenant_id, event_row.ledger_subject_id
+            LIMIT 1
+          ) AS ranked_ledger
+          \gset fruit_
+          SELECT binding.employee_id,
+                 (SELECT MAX(role_row.level)::text
+                    FROM public.employee_roles AS employee_role
+                    JOIN public.roles AS role_row
+                      ON role_row.id = employee_role.role_id AND role_row.tenant_id = employee_role.tenant_id
+                   WHERE employee_role.employee_id = binding.employee_id
+                     AND employee_role.tenant_id = binding.tenant_id) AS role_level,
+                 COALESCE((SELECT NULLIF(tenant_row.config->>'timezone', '')
+                             FROM public.tenants AS tenant_row
+                            WHERE tenant_row.id = binding.tenant_id), 'UTC') AS session_timezone,
+                 COALESCE((SELECT NULLIF(tenant_row.config->>'timezone', '')
+                             FROM public.tenants AS tenant_row
+                            WHERE tenant_row.id = binding.tenant_id), 'Asia/Shanghai') AS query_timezone
+          FROM fruit.v4_employee_ledger_subjects AS binding
+          WHERE binding.tenant_id = :'fruit_tenant_id'
+            AND binding.ledger_subject_id = :'fruit_ledger_subject_id'
+          ORDER BY binding.employee_id
+          LIMIT 1
+          \gset fruit_
+          SELECT set_config('app.business_audit_origin', '', true) AS business_audit_origin,
+                 set_config('statement_timeout', '30000ms', true) AS statement_timeout,
+                 set_config('jit', 'off', true) AS jit,
+                 set_config('app.current_tenant', :'fruit_tenant_id', true) AS current_tenant,
+                 set_config('app.tenant_id', :'fruit_tenant_id', true) AS tenant_id,
+                 set_config('app.subject_id', :'fruit_employee_id', true) AS subject_id,
+                 set_config('app.subject_level', :'fruit_role_level', true) AS subject_level,
+                 set_config('app.current_employee', :'fruit_employee_id', true) AS current_employee,
+                 set_config('app.role_level', :'fruit_role_level', true) AS role_level,
+                 set_config('app.current_ledger_subject', :'fruit_ledger_subject_id', true) AS current_ledger_subject,
+                 set_config('app.tenant_timezone', :'fruit_session_timezone', true) AS tenant_timezone
+          \gset fruit_context_
+          SELECT COALESCE(array_agg(DISTINCT movement_line.sku_id), ARRAY[]::uuid[])::text AS sku_ids
+          FROM fruit.v4_movement_lines AS movement_line
+          JOIN fruit.v4_inventory_events AS event_row
+            ON event_row.tenant_id = movement_line.tenant_id AND event_row.id = movement_line.event_id
+          WHERE event_row.tenant_id = :'fruit_tenant_id'
+            AND event_row.ledger_subject_id = :'fruit_ledger_subject_id'
+          \gset fruit_
+          EXPLAIN (ANALYZE, BUFFERS, SUMMARY)
+          WITH stock_events AS MATERIALIZED (
+            SELECT event_row.id, event_row.occurred_at
+            FROM fruit.v4_effective_events AS event_row
+            WHERE event_row.tenant_id = :'fruit_tenant_id'
+              AND event_row.ledger_subject_id = :'fruit_ledger_subject_id'
+          ), stock_lines AS MATERIALIZED (
+            SELECT movement_line.lot_id, movement_line.sku_id, movement_line.location_id,
+                   movement_line.unit, movement_line.quantity_delta, movement_line.movement_role,
+                   stock_events.occurred_at
+            FROM fruit.v4_effective_movement_lines AS movement_line
+            JOIN stock_events ON stock_events.id = movement_line.event_id
+            WHERE movement_line.tenant_id = :'fruit_tenant_id'
+          ), receipt_age AS (
+            SELECT inbound.lot_id, min((inbound.occurred_at AT TIME ZONE :'fruit_query_timezone')::date) AS received_on
+            FROM stock_lines AS inbound
+            WHERE inbound.quantity_delta > 0
+              AND inbound.movement_role IN ('receipt_in', 'repack_output', 'saleable_substandard_in', 'return_in', 'count_adjustment', 'transfer_in')
+            GROUP BY inbound.lot_id
+          )
+          SELECT line.location_id::text AS location_id, location.location_name,
+                 line.sku_id::text AS sku_id, line.lot_id::text AS lot_id, lot.lot_code,
+                 line.unit, sum(line.quantity_delta)::text AS on_hand
+          FROM stock_lines AS line
+          JOIN receipt_age ON receipt_age.lot_id = line.lot_id
+          JOIN fruit.v4_lots AS lot ON lot.tenant_id = :'fruit_tenant_id' AND lot.id = line.lot_id
+          JOIN fruit.v4_locations AS location ON location.tenant_id = :'fruit_tenant_id' AND location.id = line.location_id
+          WHERE line.sku_id = ANY(:'fruit_sku_ids'::uuid[])
+            AND lot.lot_code NOT LIKE 'UAT-%'
+            AND location.location_name NOT LIKE 'UAT-%' AND location.location_code NOT LIKE 'UAT-%'
+          GROUP BY line.location_id, location.location_name, line.sku_id,
+                   line.lot_id, lot.lot_code, receipt_age.received_on, line.unit
+          HAVING sum(line.quantity_delta) > 0
+          ORDER BY receipt_age.received_on, line.lot_id, line.location_id, line.unit;
+          COMMIT;
+          SQL
+          record_failure "$?"
+
+          for container in "$gateway" "$fruit"; do
+            inspect=$(timeout 60 docker inspect -f '{{.RestartCount}}|{{.State.StartedAt}}|{{.Image}}' "$container" 2>/dev/null)
+            inspect_rc=$?
+            record_failure "$inspect_rc"
+            if [ "$inspect_rc" -ne 0 ] || [ -z "$inspect" ]; then
+              continue
+            fi
+            IFS='|' read -r restart_count started_at image_digest <<< "$inspect"
+            printf 'container %s RestartCount=%s StartedAt=%s Image=%s\n' "$container" "$restart_count" "$started_at" "$image_digest"
+            timeout 60 docker logs --timestamps --since "$started_at" "$container" 2>/dev/null | timeout 60 awk -v container="$container" '
+              BEGIN {
+                patterns[1] = "FRUIT_QUERY_METRICS_WRITE_FAILED"
+                patterns[2] = "statement timeout"
+                patterns[3] = "22023"
+                patterns[4] = "uncaught"
+              }
+              {
+                for (i = 1; i <= 4; i++) {
+                  if (index($0, patterns[i])) {
+                    counts[i]++
+                    if (samples[i] < 3) {
+                      samples[i]++
+                      lines[i, samples[i]] = substr($0, 1, 300)
+                    }
+                  }
+                }
+              }
+              END {
+                for (i = 1; i <= 4; i++) {
+                  printf "%s count=%d\n", patterns[i], counts[i]
+                  prefix = patterns[i] " sample: "
+                  for (j = 1; j <= samples[i]; j++) {
+                    print prefix substr(lines[i, j], 1, 300 - length(prefix))
+                  }
+                }
+              }
+            '
+            record_failure "$?"
+          done
           lines=$(wc -l 2>/dev/null < "$out")
           count_rc=$?
           lines="${lines//[[:space:]]/}"
