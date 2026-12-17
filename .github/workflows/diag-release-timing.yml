@@ -41,22 +41,27 @@ jobs:
             record_failure "$?"
           done
           event_format='{{.Time}}|{{.Action}}|{{.Actor.Attributes.name}}|{{.Actor.Attributes.exitCode}}'
-          for container in "$gateway" "$fruit" "$admin"; do
-            printf 'events %s\n' "$container"
-            events="$(timeout 60 docker events --since 2026-12-16T18:40:00Z --until now --filter type=container --filter "container=$container" --filter event=die --filter event=oom --filter event=kill --filter event=start --format "$event_format")"
-            event_rc=$?
-            record_failure "$event_rc"
-            if [ -n "$events" ]; then
-              printf '%s\n' "$events"
-            fi
-            while IFS='|' read -r event_time action event_name exit_code; do
-              if [ "$action" = die ] && [ -n "$event_time" ]; then
-                printf 'gateway logs before die container=%s time=%s exitCode=%s\n' "$event_name" "$event_time" "$exit_code"
-                timeout 60 docker logs --timestamps --since 2026-12-16T18:40:00Z --until "$event_time" "$gateway" 2>&1 | timeout 60 tail -n 60 | timeout 60 cut -c 1-300
-                record_failure "$?"
+          event_until="$(timeout 60 date -u +%Y-%m-%dT%H:%M:%SZ)"
+          event_until_rc=$?
+          record_failure "$event_until_rc"
+          if [ "$event_until_rc" -eq 0 ] && [ -n "$event_until" ]; then
+            for container in "$gateway" "$fruit" "$admin"; do
+              printf 'events %s\n' "$container"
+              events="$(timeout 60 docker events --since 2026-12-16T18:40:00Z --until "$event_until" --filter type=container --filter "container=$container" --filter event=die --filter event=oom --filter event=kill --filter event=start --format "$event_format")"
+              event_rc=$?
+              record_failure "$event_rc"
+              if [ -n "$events" ]; then
+                printf '%s\n' "$events"
               fi
-            done <<< "$events"
-          done
+              while IFS='|' read -r event_time action event_name exit_code; do
+                if [ "$action" = die ] && [ -n "$event_time" ]; then
+                  printf 'gateway logs before die container=%s time=%s exitCode=%s\n' "$event_name" "$event_time" "$exit_code"
+                  timeout 60 docker logs --timestamps --since 2026-12-16T18:40:00Z --until "$event_time" "$gateway" 2>&1 | timeout 60 tail -n 60 | timeout 60 cut -c 1-300
+                  record_failure "$?"
+                fi
+              done <<< "$events"
+            done
+          fi
           printf 'free -m\n'
           timeout 60 free -m
           record_failure "$?"
