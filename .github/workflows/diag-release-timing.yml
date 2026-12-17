@@ -33,9 +33,7 @@ jobs:
           gateway='openclaw-fleet-gateway'
           timeout 60 setfacl -m u:zfworker:r "$out"
           record_failure "$?"
-          timeout 60 docker logs --timestamps --since 2026-12-17T01:45:30Z --until 2026-12-17T01:47:00Z "$gateway" 2>&1 | timeout 60 awk 'NR <= 400 { print substr($0, 1, 400) }'
-          record_failure "$?"
-          timeout 60 docker logs --timestamps "$gateway" 2>&1 | timeout 60 awk '/uncaught|unhandled|SIGTERM|shutdown|shutting down|process[.]exit|Server listening/ { if (matched < 100) { print; matched++ } }'
+          timeout 60 docker logs --timestamps --since 2026-12-17T01:46:12Z --until 2026-12-17T01:46:34Z "$gateway" 2>&1 | timeout 60 awk '!/personal-work-events|employeeId|errors:|channelFailures|circuit breaker/ { if (printed < 400) { print substr($0, 1, 600); printed++ } }'
           record_failure "$?"
           lines=$(wc -l 2>/dev/null < "$out")
           count_rc=$?
