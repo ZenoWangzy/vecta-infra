@@ -1,4 +1,4 @@
-"""Production text and vision routes share a one-way GLM -> DeepSeek chain."""
+"""Every caller-facing model name routes to the GLM coding plan; paid DeepSeek flash is only the fallback."""
 import unittest
 from pathlib import Path
 import yaml
@@ -14,27 +14,50 @@ class ModelRoutingContract(unittest.TestCase):
         self.assertIs(config['litellm_settings']['drop_params'], True)
         self.assertNotIn('drop_params', config.get('general_settings', {}))
 
-    def test_subscription_first_and_paid_terminal(self):
-        config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'roles/infra-bootstrap/templates/litellm-config.yaml.j2').read_text())
+    def test_every_alias_uses_glm_first_and_deepseek_flash_only_as_fallback(self):
+        root = Path(__file__).resolve().parents[1]
+        text = (root / 'roles/infra-bootstrap/templates/litellm-config.yaml.j2').read_text()
+        config = yaml.safe_load(text)
         models = {item['model_name']: item['litellm_params'] for item in config['model_list']}
-        fallbacks = {key: value for item in config['router_settings']['fallbacks'] for key, value in item.items()}
-        for alias in ['glm-5.3-flash', 'glm-5', 'glm-5.1', 'deepseek-chat', 'deepseek-v4-flash-vision-exp', 'multimodal-vision']:
+        for alias in ['glm-5.3-flash', 'glm-5', 'glm-5.1', 'deepseek-chat', 'deepseek-v4-flash-vision-exp', 'multimodal-vision', 'deepseek-flash']:
             self.assertEqual(models[alias]['model'], 'openai/glm-5.3-flash')
             self.assertEqual(models[alias]['api_base'], 'https://open.bigmodel.cn/api/coding/paas/v4')
             self.assertEqual(models[alias]['api_key'], 'os.environ/ZAI_API_KEY')
-            self.assertEqual(fallbacks[alias], ['deepseek-flash'])
-        self.assertEqual(models['deepseek-flash']['model'], 'openai/deepseek-flash')
-        self.assertEqual(models['deepseek-flash']['api_key'], 'os.environ/DEEPSEEK_API_KEY')
-        self.assertNotIn('deepseek-flash', fallbacks)
-        self.assertEqual(config['router_settings']['num_retries'], 1)
+        self.assertEqual(models['dpsk-flash-fallback']['model'], 'openai/deepseek-flash')
+        self.assertEqual(models['dpsk-flash-fallback']['api_base'], 'https://api.deepseek.com')
+        self.assertEqual(models['dpsk-flash-fallback']['api_key'], 'os.environ/DEEPSEEK_API_KEY')
+        self.assertEqual(text.count('api.deepseek.com'), 1)
+        router = config['router_settings']
+        callers = [name for name in models if name != 'dpsk-flash-fallback']
+        self.assertEqual(router['fallbacks'], [{name: ['dpsk-flash-fallback']} for name in callers])
+        self.assertIs(router['disable_cooldowns'], True)
+        self.assertEqual(router['retry_policy'], {'RateLimitErrorRetries': 1})
+        self.assertEqual(router['num_retries'], 1)
+
+    def test_paid_fallback_has_budget_and_positive_token_prices(self):
+        root = Path(__file__).resolve().parents[1]
+        config = yaml.safe_load((root / 'roles/infra-bootstrap/templates/litellm-config.yaml.j2').read_text())
+        fallback = next(item for item in config['model_list'] if item['model_name'] == 'dpsk-flash-fallback')
+        params = fallback['litellm_params']
+        self.assertIn('max_budget', params)
+        self.assertGreater(params['max_budget'], 0)
+        self.assertIn('budget_duration', params)
+        self.assertTrue(params['budget_duration'])
+        self.assertIn('model_info', fallback)
+        model_info = fallback.get('model_info', {})
+        for field in ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost']:
+            with self.subTest(field=field):
+                price = model_info.get(field)
+                self.assertIsNotNone(price)
+                if price is not None:
+                    self.assertGreater(price, 0)
 
     def test_employee_aliases_think_at_low_by_default(self):
         # issue 2152 supersedes the effort default; thinking remains enabled.
         config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'roles/infra-bootstrap/templates/litellm-config.yaml.j2').read_text())
         models = {item['model_name']: item['litellm_params'] for item in config['model_list']}
-        for alias in ['glm-5.3-flash', 'glm-5', 'glm-5.1', 'deepseek-chat', 'deepseek-v4-flash-vision-exp', 'multimodal-vision']:
+        for alias in ['glm-5.3-flash', 'glm-5', 'glm-5.1', 'deepseek-chat', 'deepseek-v4-flash-vision-exp', 'multimodal-vision', 'deepseek-flash', 'dpsk-flash-fallback']:
             self.assertEqual(models[alias]['extra_body'], {'thinking': {'type': 'enabled'}, 'reasoning_effort': 'low'})
-        self.assertEqual(models['deepseek-flash']['extra_body'], {'thinking': {'type': 'enabled'}, 'reasoning_effort': 'low'})
 
     def test_silence_is_bounded_separately_from_the_total_budget(self):
         # 2026-09-29: timeout 600 alone let a hung GLM stream hold a turn for 21 minutes.

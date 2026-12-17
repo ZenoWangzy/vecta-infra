@@ -51,12 +51,30 @@ model_list:
 
   - model_name: deepseek-flash
     litellm_params:
-      model: openai/deepseek-flash
+      model: openai/glm-5.3-flash
       extra_body: *glm_thinking_default
+      api_key: os.environ/ZAI_API_KEY
+      api_base: https://open.bigmodel.cn/api/coding/paas/v4
+
+  - model_name: dpsk-flash-fallback
+    litellm_params:
+      model: openai/deepseek-flash
+      max_budget: 8.28
+      budget_duration: 3650d
+      extra_body:
+        thinking:
+          type: enabled
+        reasoning_effort: low
       api_key: os.environ/DEEPSEEK_API_KEY
       api_base: https://api.deepseek.com
+    model_info:
+      input_cost_per_token: 0.0000003
+      output_cost_per_token: 0.0000012
+      cache_read_input_token_cost: 0.000000006
 
 router_settings:
+  redis_host: openclaw-redis
+  redis_port: 6379
   routing: "simple-shuffle"
   num_retries: 1
   # 2026-09-29: founder asked for 10-minute timeouts; a total budget alone let a
@@ -65,16 +83,17 @@ router_settings:
   timeout: 600
   stream_timeout: 120
   retry_after: 1
-  allowed_fails: 2
-  cooldown_time: 30
-  # One-way fallback: the paid route never returns to the subscription.
+  disable_cooldowns: true
+  retry_policy:
+    RateLimitErrorRetries: 1
   fallbacks:
-    - glm-5.3-flash: [deepseek-flash]
-    - glm-5: [deepseek-flash]
-    - glm-5.1: [deepseek-flash]
-    - deepseek-chat: [deepseek-flash]
-    - deepseek-v4-flash-vision-exp: [deepseek-flash]
-    - multimodal-vision: [deepseek-flash]
+    - glm-5.3-flash: [dpsk-flash-fallback]
+    - glm-5: [dpsk-flash-fallback]
+    - glm-5.1: [dpsk-flash-fallback]
+    - deepseek-chat: [dpsk-flash-fallback]
+    - deepseek-v4-flash-vision-exp: [dpsk-flash-fallback]
+    - multimodal-vision: [dpsk-flash-fallback]
+    - deepseek-flash: [dpsk-flash-fallback]
 
 litellm_settings:
   drop_params: true
