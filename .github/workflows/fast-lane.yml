@@ -70,6 +70,10 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
+          proxy="$(bash scripts/resilient-fetch.sh --select-route https://github.com/ZenoWangzy/vecta.git)"
+          if [[ -n "$proxy" ]]; then
+            git -C vecta config http.proxy "$proxy"
+          fi
           node vecta/scripts/release/fast-lane-plan.mjs --fetch-pr-head "$SOURCE_SHA"
 
       - name: Run the fast lane
