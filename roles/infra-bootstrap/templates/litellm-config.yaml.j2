@@ -67,6 +67,10 @@ model_list:
         reasoning_effort: low
       api_key: os.environ/DEEPSEEK_API_KEY
       api_base: https://api.deepseek.com
+    model_info:
+      input_cost_per_token: 0.0000003
+      output_cost_per_token: 0.0000012
+      cache_read_input_token_cost: 0.000000006
 
 router_settings:
   redis_host: openclaw-redis

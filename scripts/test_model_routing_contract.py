@@ -34,6 +34,24 @@ class ModelRoutingContract(unittest.TestCase):
         self.assertEqual(router['retry_policy'], {'RateLimitErrorRetries': 1})
         self.assertEqual(router['num_retries'], 1)
 
+    def test_paid_fallback_has_budget_and_positive_token_prices(self):
+        root = Path(__file__).resolve().parents[1]
+        config = yaml.safe_load((root / 'roles/infra-bootstrap/templates/litellm-config.yaml.j2').read_text())
+        fallback = next(item for item in config['model_list'] if item['model_name'] == 'dpsk-flash-fallback')
+        params = fallback['litellm_params']
+        self.assertIn('max_budget', params)
+        self.assertGreater(params['max_budget'], 0)
+        self.assertIn('budget_duration', params)
+        self.assertTrue(params['budget_duration'])
+        self.assertIn('model_info', fallback)
+        model_info = fallback.get('model_info', {})
+        for field in ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost']:
+            with self.subTest(field=field):
+                price = model_info.get(field)
+                self.assertIsNotNone(price)
+                if price is not None:
+                    self.assertGreater(price, 0)
+
     def test_employee_aliases_think_at_low_by_default(self):
         # issue 2152 supersedes the effort default; thinking remains enabled.
         config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'roles/infra-bootstrap/templates/litellm-config.yaml.j2').read_text())
