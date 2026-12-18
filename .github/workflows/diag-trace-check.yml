@@ -1,0 +1,40 @@
+name: Read-only trace check
+on:
+  push:
+    branches: ["diag/**"]
+permissions: {}
+jobs:
+  diag:
+    runs-on: [self-hosted, mypc, prod-build]
+    timeout-minutes: 5
+    steps:
+      - name: Summarise trace_events for the finance-day rehearsal window
+        run: |
+          set +x
+          set -uo pipefail
+          timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=40000' openclaw-postgres psql -X -q -U openclaw_poc -d openclaw_poc -At -F '|' <<'SQL'
+          \set ON_ERROR_STOP on
+          BEGIN TRANSACTION READ ONLY;
+          \echo == traces with model calls 19:28-20:09Z: trace|emp|start|wall_ms|events|llm_n|llm_ms|llm_max_ms|tool_ms|prompt_tok|completion_tok|channel
+          SELECT left(trace_id,8), left(coalesce(employee_id,''),8), to_char(min(started_at) AT TIME ZONE 'UTC','HH24:MI:SS'),
+                 (extract(epoch from max(started_at + make_interval(secs => coalesce(duration_ms,0)/1000.0)) - min(started_at))*1000)::int,
+                 count(*), count(*) FILTER (WHERE model IS NOT NULL),
+                 coalesce(sum(duration_ms) FILTER (WHERE model IS NOT NULL),0), coalesce(max(duration_ms) FILTER (WHERE model IS NOT NULL),0),
+                 coalesce(sum(duration_ms) FILTER (WHERE model IS NULL AND span ILIKE '%tool%'),0),
+                 coalesce(sum(prompt_tokens),0), coalesce(sum(completion_tokens),0), max(channel)
+          FROM trace_events
+          WHERE started_at BETWEEN '2026-12-18 19:28:00+00' AND '2026-12-18 20:09:00+00'
+          GROUP BY trace_id, employee_id
+          HAVING count(*) FILTER (WHERE model IS NOT NULL) > 0
+          ORDER BY min(started_at) LIMIT 60;
+          \echo == span totals in window: service|span|event|n|sum_ms|max_ms
+          SELECT service, coalesce(span,''), event, count(*), coalesce(sum(duration_ms),0), coalesce(max(duration_ms),0)
+          FROM trace_events
+          WHERE started_at BETWEEN '2026-12-18 19:28:00+00' AND '2026-12-18 20:09:00+00' AND duration_ms IS NOT NULL
+          GROUP BY 1,2,3 ORDER BY 5 DESC LIMIT 30;
+          \echo == models in window: model|provider|n|sum_ms|max_ms|avg_prompt_tok
+          SELECT model, coalesce(provider,''), count(*), sum(duration_ms), max(duration_ms), avg(prompt_tokens)::int
+          FROM trace_events WHERE started_at BETWEEN '2026-12-18 19:28:00+00' AND '2026-12-18 20:09:00+00' AND model IS NOT NULL
+          GROUP BY 1,2 ORDER BY 4 DESC NULLS LAST LIMIT 10;
+          ROLLBACK;
+          SQL
