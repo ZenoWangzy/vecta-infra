@@ -208,11 +208,7 @@ jobs:
           command -v pnpm >/dev/null || {
             echo "pnpm is required" >&2; exit 1;
           }
-          available_kb="$(df -Pk . | awk 'NR==2 {print $4}')"
-          if [ "$available_kb" -lt 62914560 ]; then
-            echo "at least 60GiB free disk is required" >&2
-            exit 1
-          fi
+          bash scripts/preflight-mypc-build-capacity.sh
 
       - name: Require green VectA Postsubmit evidence
         run: >-

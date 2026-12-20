@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github/workflows/build-mypc-images.yml"
 FETCH_SCRIPT_PATH = ROOT / "scripts/fetch-vecta-source.sh"
 FETCH_SCRIPT = FETCH_SCRIPT_PATH.read_text()
+CAPACITY_PREFLIGHT_PATH = ROOT / "scripts/preflight-mypc-build-capacity.sh"
 BUILDX_DEFAULTS_PATH = ROOT / "roles/infra-bootstrap/defaults/main.yml"
 BUILDX_TASKS_PATH = ROOT / "roles/infra-bootstrap/tasks/buildx.yml"
 INFRA_BOOTSTRAP_MAIN_PATH = ROOT / "roles/infra-bootstrap/tasks/main.yml"
@@ -231,6 +232,8 @@ def assert_static_contract(workflow: str) -> None:
         '          trap \'rm -rf "$docker_config"\' EXIT'
     ) in workflow
     assert workflow.count("- name: Build and push production images") == 1
+    capacity_script = extract_step_script(workflow, "Preflight production build runner")
+    assert "bash scripts/preflight-mypc-build-capacity.sh" in capacity_script
     assert workflow.count("- name: Seed verified Hermes base image") == 1
     checkout_step = "- name: Checkout infra contract"
     fruit_contract_step = "- name: Validate Fruit V4 isolated Compose contract"
@@ -370,6 +373,97 @@ def assert_static_contract(workflow: str) -> None:
         "scripts/sync-mypc-nexus-images.sh --execute"
     ) < hermes_seed_script.index("scripts/verify-nexus-image-digest.sh")
     assert "set -x" not in hermes_seed_script
+
+
+def assert_capacity_preflight_fake_df_contract() -> None:
+    script = CAPACITY_PREFLIGHT_PATH.read_text()
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        df_values = root / "df-values"
+        calls = root / "calls"
+        write_executable(
+            fake_bin / "df",
+            """#!/bin/sh
+set -eu
+printf 'df %s\\n' "$*" >> "$FAKE_CALLS"
+read -r value < "$FAKE_DF_VALUES"
+tail -n +2 "$FAKE_DF_VALUES" > "$FAKE_DF_VALUES.next"
+mv "$FAKE_DF_VALUES.next" "$FAKE_DF_VALUES"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'
+printf '/dev/fake 100000000 1 %s 1%% /\\n' "$value"
+""",
+        )
+        write_executable(
+            fake_bin / "systemctl",
+            """#!/bin/sh
+set -eu
+printf 'systemctl %s\\n' "$*" >> "$FAKE_CALLS"
+[ "$*" = 'start --wait cihost-build-capacity-reclaim.service' ]
+""",
+        )
+        write_executable(
+            fake_bin / "flock",
+            """#!/bin/sh
+set -eu
+printf 'flock %s\\n' "$*" >> "$FAKE_CALLS"
+[ "$1" = /var/lib/vecta-docker-lock/build.lock ]
+shift
+exec "$@"
+""",
+        )
+        write_executable(
+            fake_bin / "docker",
+            """#!/bin/sh
+set -eu
+printf 'docker %s\\n' "$*" >> "$FAKE_CALLS"
+[ "$*" = 'builder prune --force --filter until=2h' ]
+""",
+        )
+
+        def run(
+            readings: tuple[int, ...],
+        ) -> tuple[subprocess.CompletedProcess[str], str]:
+            df_values.write_text("".join(f"{value}\n" for value in readings))
+            calls.write_text("")
+            result = subprocess.run(
+                ["bash", str(CAPACITY_PREFLIGHT_PATH)],
+                cwd=ROOT,
+                env={
+                    **os.environ,
+                    "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                    "FAKE_CALLS": str(calls),
+                    "FAKE_DF_VALUES": str(df_values),
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            return result, calls.read_text()
+
+        direct, direct_calls = run((70000000,))
+        assert direct.returncode == 0, direct.stderr
+        assert direct_calls.count("df -Pk .") == 1
+        assert "systemctl" not in direct_calls and "docker" not in direct_calls
+
+        reclaimed, reclaimed_calls = run((10000000, 65000000))
+        assert reclaimed.returncode == 0, reclaimed.stderr
+        assert (
+            "systemctl start --wait cihost-build-capacity-reclaim.service"
+            in reclaimed_calls
+        )
+        assert "flock " not in reclaimed_calls and "docker builder prune" not in reclaimed_calls
+
+        insufficient, insufficient_calls = run((10000000, 20000000, 30000000))
+        assert insufficient.returncode != 0
+        assert "initial=10000000KiB" in insufficient.stderr
+        assert "after_service=20000000KiB" in insufficient.stderr
+        assert "after_prune=30000000KiB" in insufficient.stderr
+        assert (
+            "flock /var/lib/vecta-docker-lock/build.lock docker builder prune "
+            "--force --filter until=2h"
+        ) in insufficient_calls
 
 
 def assert_provisioning_contract() -> None:
@@ -917,6 +1011,7 @@ def main() -> None:
     assert_static_contract(workflow)
     assert_provisioning_contract()
     assert_fake_contract(workflow)
+    assert_capacity_preflight_fake_df_contract()
     assert_image_selection(workflow)
     assert_candidate_hermes_pin(workflow)
     assert_candidate_node_runtime_pin(workflow)
