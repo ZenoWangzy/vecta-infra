@@ -4,7 +4,9 @@
 import os
 import re
 import stat
+import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -137,6 +139,60 @@ def check_idle_behaviour():
     assert failed.returncode != 0 and "query_failed" in failed.stdout, failed.stdout + failed.stderr
 
 
+def run_tools_program(text, hermes_home):
+    body = step_block(text, "Per-profile schema cache, tool presence, config filters and startup log counts (flags and counts only)")
+    lines = body.split("\n")
+    start = lines.index(next(line for line in lines if "<<'PY'" in line)) + 1
+    program = "\n".join(lines[start:lines.index("PY", start)]) + "\n"
+    env = dict(os.environ)
+    env["HERMES_HOME"] = str(hermes_home)
+    return subprocess.run([sys.executable, "-I", "-"], input=program, env=env, capture_output=True, text=True, timeout=60)
+
+
+def check_tools_behaviour():
+    text = TOOLS.read_text(encoding="utf-8")
+    work = Path(tempfile.mkdtemp())
+    profile = work / "profiles" / "alpha"
+    (profile / "cache").mkdir(parents=True)
+    (profile / "logs").mkdir()
+    (profile / "cache" / "mcp_schema_cache.json").write_text(json.dumps({
+        "fruit-v4-workbench": {
+            "tools": [{"name": "manageFruitV4BatchSheetIntake"}, {"name": "queryFruitV4StockCheckRowMarks"}],
+            "written_at": 1767225600000,
+            "ttl_ms": 60000,
+        }
+    }), encoding="utf-8")
+    (profile / "logs" / "agent.log").write_text(
+        "MCP: registered 7 tool(s) from config\n"
+        "MCP server 'fruit-v4-workbench' (lazy): registered 5 tool(s) from schema cache\n",
+        encoding="utf-8",
+    )
+    ok = run_tools_program(text, profile)
+    assert ok.returncode == 0, ok.stderr
+    lines = set(ok.stdout.splitlines())
+    for expected in (
+        "profiles_found=1",
+        "profile_1.tool_count=2",
+        "profile_1.present:manageFruitV4BatchSheetIntake=yes",
+        "profile_1.present:manageFruitV4ReceiptEntry=no",
+        "profile_1.cache_written_at=1767225600000",
+        "profile_1.log_registered_count=7",
+        "profile_1.log_from_schema_cache_count=5",
+    ):
+        assert expected in lines, (expected, ok.stdout)
+    assert str(work) not in ok.stdout, "no paths in output"
+    empty = run_tools_program(text, work / "empty")
+    assert empty.returncode == 0 and "profiles_found=0" in empty.stdout.splitlines(), empty.stdout + empty.stderr
+
+
+def check_temp_cleanup(text, fail_logs, step_name):
+    step = step_block(text, step_name)
+    custom = Path(tempfile.mkdtemp())
+    failed = run_with_fake_docker(step, fail_logs=fail_logs, extra_env={"TMPDIR": str(custom)})
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+    assert list(custom.iterdir()) == [], f"temp files left behind after failure: {step_name}"
+
+
 def check_overflow_behaviour():
     text = OVERFLOW.read_text(encoding="utf-8")
     counting = step_block(text, "Overflow counts and maximum per window (no raw text)")
@@ -148,12 +204,14 @@ def check_overflow_behaviour():
     assert failed.returncode != 0, "docker failure must be red"
     assert "log_read_failed" in failed.stdout, failed.stdout + failed.stderr
     assert "matches=0" not in failed.stdout, "docker failure must never read as zero matches"
+    check_temp_cleanup(text, True, "Overflow counts and maximum per window (no raw text)")
 
     shard = step_block(text, "Count shard log lines for the request in window A")
     ok_shard = run_with_fake_docker(shard, fail_logs=False)
     assert ok_shard.returncode == 0 and "request_line_count=" in ok_shard.stdout, ok_shard.stdout + ok_shard.stderr
     failed_shard = run_with_fake_docker(shard, fail_logs=True)
     assert failed_shard.returncode != 0 and "log_read_failed" in failed_shard.stdout, "shard docker failure must be red"
+    check_temp_cleanup(text, True, "Count shard log lines for the request in window A")
 
 
 def main() -> None:
@@ -190,12 +248,14 @@ def main() -> None:
     tools = texts[TOOLS]
     assert "mcp_schema_cache.json" in tools and "HERMES_HOME" in tools, "cache path"
     assert "_configured" in tools and "include" in tools and "exclude" in tools, "include and exclude flags"
-    assert "registered_count=" in tools and "from_schema_cache_count=" in tools, "startup counts"
-    assert "(lazy )?tool" in tools, "per-server and summary log lines both matched"
+    assert "log_registered_count" in tools and "log_from_schema_cache_count" in tools, "startup log counts per profile"
+    assert "from schema cache" in tools and "MCP: registered" in tools, "both startup log lines matched"
+    assert "profiles_found" in tools and "/data/vecta/hermes/profiles" in tools, "profiles discovered by cache path, not a fixed name"
     assert '"absent"' not in tools and "absent" not in tools.split("PY", 1)[1].lower(), "unreadable fields unknown"
 
     check_overflow_behaviour()
     check_idle_behaviour()
+    check_tools_behaviour()
     print("read-only diagnostic workflow contract: ok")
 
 

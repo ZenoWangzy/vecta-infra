@@ -28,23 +28,43 @@ jobs:
           [[ -n "$SHARD_CONTAINER" ]] || { echo "missing secret for SHARD_CONTAINER"; exit 1; }
           [[ "$SHARD_CONTAINER" =~ ^vecta-shard-[A-Za-z0-9-]{1,80}$ ]] || { echo "shard container name has an unexpected shape"; exit 1; }
 
-      - name: Schema cache entry, tool presence and config filters (counts and flags only)
+      - name: Per-profile schema cache, tool presence, config filters and startup log counts (flags and counts only)
         shell: bash
         run: |
           set -euo pipefail
           docker exec -i "$SHARD_CONTAINER" python3 -I - <<'PY'
           import json
           import os
-          
+          import re
+
           NAMES = ["captureEcommerceLedgerContext", "manageFruitV4BatchSheetIntake", "manageFruitV4PurchaseOrderEntry", "manageFruitV4ReceiptEntry", "queryFruitV4StockCheckRowMarks"]
           SERVER_HINT = "fruit-v4-workbench"
-          HOME = os.environ.get("HERMES_HOME") or "/opt/data"
-          
-          
+          LOG_SUMMARY = re.compile(r"MCP: registered (\d+) tool\(s\) from")
+          LOG_LAZY = re.compile(r"registered (\d+) tool\(s\) from schema cache")
+
+
           def out(key, value):
               print(f"{key}={value}")
-          
-          
+
+
+          def roots():
+              seen = []
+              for candidate in (os.environ.get("HERMES_HOME"), "/opt/data", "/data/vecta/hermes/profiles"):
+                  if candidate and os.path.isdir(candidate) and candidate not in seen:
+                      seen.append(candidate)
+              return seen
+
+
+          def profile_homes(root):
+              found = []
+              for dirpath, dirnames, filenames in os.walk(root):
+                  if dirpath[len(root):].count(os.sep) >= 4:
+                      dirnames[:] = []
+                  if os.path.basename(dirpath) == "cache" and "mcp_schema_cache.json" in filenames:
+                      found.append(os.path.dirname(dirpath))
+              return found
+
+
           def load_json(path):
               try:
                   with open(path, encoding="utf-8-sig") as handle:
@@ -52,58 +72,69 @@ jobs:
                   return data if isinstance(data, dict) else None
               except Exception:
                   return None
-          
-          
-          cache = load_json(os.path.join(HOME, "cache", "mcp_schema_cache.json"))
-          keys = [k for k in (cache or {}) if SERVER_HINT in str(k) and isinstance(cache[k], dict)]
-          entry = cache[keys[0]] if len(keys) == 1 else None
-          if entry is None:
-              out("tool_count", "unknown")
-              for name in NAMES:
-                  out("present:" + name, "unknown")
-              out("cache_written_at", "unknown")
-              out("cache_ttl_ms", "unknown")
-          else:
-              names = set()
-              for tool in entry.get("tools") or []:
-                  if isinstance(tool, dict) and isinstance(tool.get("name"), str):
-                      names.add(tool["name"])
-              out("tool_count", len(names))
-              for name in NAMES:
-                  out("present:" + name, "yes" if name in names else "no")
-              written = entry.get("written_at")
-              out("cache_written_at", written if isinstance(written, (int, float)) else "unknown")
-              ttl = entry.get("ttl_ms")
-              if isinstance(ttl, (int, float)):
-                  out("cache_ttl_ms", ttl)
-              else:
-                  out("cache_ttl_ms", "none_set" if "ttl_ms" not in entry else "unknown")
-          
-          servers = None
-          try:
-              import yaml
-              with open(os.path.join(HOME, "config.yaml"), encoding="utf-8") as handle:
-                  cfg = yaml.safe_load(handle) or {}
-              raw = cfg.get("mcp_servers") if isinstance(cfg, dict) else None
-              servers = raw if isinstance(raw, dict) else {}
-          except Exception:
-              servers = None
-          hits = [v for k, v in (servers or {}).items() if SERVER_HINT in str(k) and isinstance(v, dict)]
-          for field in ("include", "exclude"):
-              if servers is None or len(hits) != 1:
-                  out("tools_" + field + "_configured", "unknown")
-              else:
-                  tools_filter = hits[0].get("tools") or {}
-                  listed = tools_filter.get(field) if isinstance(tools_filter, dict) else None
-                  out("tools_" + field + "_configured", "yes" if listed else "no")
-          PY
 
-      - name: Startup registration counts (numbers only, unknown when not found in logs)
-        shell: bash
-        run: |
-          set -euo pipefail
-          logs="$(docker logs "$SHARD_CONTAINER" 2>&1)" || { echo "log_read_failed shard"; exit 1; }
-          reg="$(printf '%s\n' "$logs" | grep -oE 'MCP: registered [0-9]+ tool\(s\) from' | grep -oE '[0-9]+' | tail -1 || true)"
-          lazy="$(printf '%s\n' "$logs" | grep -oE 'registered [0-9]+ (lazy )?tool\(s\) from schema cache' | grep -oE '[0-9]+' | tail -1 || true)"
-          printf 'registered_count=%s\n' "${reg:-unknown}"
-          printf 'from_schema_cache_count=%s\n' "${lazy:-unknown}"
+
+          def log_counts(path):
+              try:
+                  with open(path, "rb") as handle:
+                      handle.seek(0, 2)
+                      handle.seek(max(0, handle.tell() - 4000000))
+                      text = handle.read().decode("utf-8", "replace")
+              except OSError:
+                  return "unknown", "unknown"
+              summary = LOG_SUMMARY.findall(text)
+              lazy = LOG_LAZY.findall(text)
+              return (summary[-1] if summary else "unknown"), (lazy[-1] if lazy else "unknown")
+
+
+          homes = sorted({home for root in roots() for home in profile_homes(root)})
+          out("profiles_found", len(homes))
+          for index, home in enumerate(homes, 1):
+              prefix = f"profile_{index}."
+              cache = load_json(os.path.join(home, "cache", "mcp_schema_cache.json"))
+              keys = [k for k in (cache or {}) if SERVER_HINT in str(k) and isinstance(cache[k], dict)]
+              entry = cache[keys[0]] if len(keys) == 1 else None
+              if entry is None:
+                  out(prefix + "tool_count", "unknown")
+                  for name in NAMES:
+                      out(prefix + "present:" + name, "unknown")
+                  out(prefix + "cache_written_at", "unknown")
+                  out(prefix + "cache_ttl_ms", "unknown")
+              else:
+                  names = set()
+                  for tool in entry.get("tools") or []:
+                      if isinstance(tool, dict) and isinstance(tool.get("name"), str):
+                          names.add(tool["name"])
+                  out(prefix + "tool_count", len(names))
+                  for name in NAMES:
+                      out(prefix + "present:" + name, "yes" if name in names else "no")
+                  written = entry.get("written_at")
+                  out(prefix + "cache_written_at", written if isinstance(written, (int, float)) else "unknown")
+                  ttl = entry.get("ttl_ms")
+                  if isinstance(ttl, (int, float)):
+                      out(prefix + "cache_ttl_ms", ttl)
+                  else:
+                      out(prefix + "cache_ttl_ms", "none_set" if "ttl_ms" not in entry else "unknown")
+
+              servers = None
+              try:
+                  import yaml
+                  with open(os.path.join(home, "config.yaml"), encoding="utf-8") as handle:
+                      cfg = yaml.safe_load(handle) or {}
+                  raw = cfg.get("mcp_servers") if isinstance(cfg, dict) else None
+                  servers = raw if isinstance(raw, dict) else {}
+              except Exception:
+                  servers = None
+              hits = [v for k, v in (servers or {}).items() if SERVER_HINT in str(k) and isinstance(v, dict)]
+              for field in ("include", "exclude"):
+                  if servers is None or len(hits) != 1:
+                      out(prefix + "tools_" + field + "_configured", "unknown")
+                  else:
+                      tools_filter = hits[0].get("tools") or {}
+                      listed = tools_filter.get(field) if isinstance(tools_filter, dict) else None
+                      out(prefix + "tools_" + field + "_configured", "yes" if listed else "no")
+
+              registered, from_cache = log_counts(os.path.join(home, "logs", "agent.log"))
+              out(prefix + "log_registered_count", registered)
+              out(prefix + "log_from_schema_cache_count", from_cache)
+          PY
