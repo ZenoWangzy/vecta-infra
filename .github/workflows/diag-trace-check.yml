@@ -11,30 +11,117 @@ jobs:
       - name: Summarise trace_events for the finance-day rehearsal window
         run: |
           set +x
-          set -uo pipefail
-          timeout 60 docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=40000' openclaw-postgres psql -X -q -U openclaw_poc -d openclaw_poc -At -F '|' <<'SQL'
+          set -euo pipefail
+          timeout 60 docker exec --user postgres -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=40000' openclaw-postgres psql -X -q -U openclaw_poc -d openclaw_poc -At -F '|' <<'SQL'
           \set ON_ERROR_STOP on
           BEGIN TRANSACTION READ ONLY;
-          \echo == traces with model calls 19:28-20:09Z: trace|emp|start|wall_ms|events|llm_n|llm_ms|llm_max_ms|tool_ms|prompt_tok|completion_tok|channel
-          SELECT left(trace_id,8), left(coalesce(employee_id,''),8), to_char(min(started_at) AT TIME ZONE 'UTC','HH24:MI:SS'),
-                 (extract(epoch from max(started_at + make_interval(secs => coalesce(duration_ms,0)/1000.0)) - min(started_at))*1000)::int,
-                 count(*), count(*) FILTER (WHERE model IS NOT NULL),
-                 coalesce(sum(duration_ms) FILTER (WHERE model IS NOT NULL),0), coalesce(max(duration_ms) FILTER (WHERE model IS NOT NULL),0),
-                 coalesce(sum(duration_ms) FILTER (WHERE model IS NULL AND span ILIKE '%tool%'),0),
-                 coalesce(sum(prompt_tokens),0), coalesce(sum(completion_tokens),0), max(channel)
-          FROM trace_events
-          WHERE started_at BETWEEN '2026-12-18 19:28:00+00' AND '2026-12-18 20:09:00+00'
-          GROUP BY trace_id, employee_id
-          HAVING count(*) FILTER (WHERE model IS NOT NULL) > 0
-          ORDER BY min(started_at) LIMIT 60;
-          \echo == span totals in window: service|span|event|n|sum_ms|max_ms
-          SELECT service, coalesce(span,''), event, count(*), coalesce(sum(duration_ms),0), coalesce(max(duration_ms),0)
-          FROM trace_events
-          WHERE started_at BETWEEN '2026-12-18 19:28:00+00' AND '2026-12-18 20:09:00+00' AND duration_ms IS NOT NULL
-          GROUP BY 1,2,3 ORDER BY 5 DESC LIMIT 30;
-          \echo == models in window: model|provider|n|sum_ms|max_ms|avg_prompt_tok
-          SELECT model, coalesce(provider,''), count(*), sum(duration_ms), max(duration_ms), avg(prompt_tokens)::int
-          FROM trace_events WHERE started_at BETWEEN '2026-12-18 19:28:00+00' AND '2026-12-18 20:09:00+00' AND model IS NOT NULL
-          GROUP BY 1,2 ORDER BY 4 DESC NULLS LAST LIMIT 10;
+          \set lo '2026-12-20T04:15:00+00'
+          \set hi '2026-12-20T04:39:12+00'
+          SELECT 'proposal',p.id,p.business_decision,p.finance_decision,p.applied_event_id,p.corrects_event_id,p.proposal_payload->>'type',p.proposal_payload->>'voidsOriginal',p.proposal_payload->>'voidsDocument',p.proposal_payload->'documentVoidEventIds',e.source_document_ref
+          FROM fruit.v4_correction_proposals p
+          JOIN fruit.v4_inventory_events e ON e.tenant_id=p.tenant_id AND e.ledger_subject_id=p.ledger_subject_id AND p.corrects_event_id=e.id
+          WHERE p.tenant_id='t-f635af91' AND p.ledger_subject_id='246bd44b-3b8c-4710-9cca-b1f7ccdf9c79' AND p.created_at >= :'lo' AND e.created_at >= :'lo' AND e.source_document_ref IN ('0008350','CS20261126-01') ORDER BY p.created_at LIMIT 5;
+          \set ledger '246bd44b-3b8c-4710-9cca-b1f7ccdf9c79'
+          SELECT 'countref',s.sku_name,m.unit,sum(m.quantity_delta) FILTER (WHERE e.occurred_at < '2026-11-26 20:00:00+08'),sum(m.quantity_delta) FILTER (WHERE e.occurred_at < '2026-11-27 00:00:00+08'),sum(m.quantity_delta)
+          FROM fruit.v4_effective_events e JOIN fruit.v4_movement_lines m ON m.tenant_id=e.tenant_id AND m.event_id=e.id
+          JOIN fruit.v4_locations l ON l.tenant_id=m.tenant_id AND l.id=m.location_id
+          JOIN fruit.v4_skus s ON s.tenant_id=m.tenant_id AND s.id=m.sku_id
+          WHERE e.tenant_id='t-f635af91' AND e.ledger_subject_id=:'ledger' AND l.location_name='嘉兴库-大润发' AND m.unit='箱'
+          AND s.sku_name IN ('怡颗莓蜜之玫蓝莓22+ 8*200g','怡颗莓黑莓12#','怡颗莓树莓12#','云南蓝莓18+','怡颗莓云南蓝莓中果12#','怡颗莓云南蓝莓超大12#')
+          GROUP BY 2,3 ORDER BY 2;
+          SELECT 'movement',e.id,e.source_document_ref,(e.occurred_at AT TIME ZONE 'Asia/Shanghai')::date,e.corrects_event_id,m.movement_role,m.quantity_delta,m.unit,m.unit_price,m.cost_amount,m.currency
+          FROM fruit.v4_inventory_events e JOIN fruit.v4_movement_lines m ON m.tenant_id=e.tenant_id AND m.event_id=e.id
+          WHERE e.tenant_id='t-f635af91' AND e.ledger_subject_id=:'ledger' AND e.event_type IN ('receipt','dispatch') AND e.created_at >= :'lo' AND e.created_at <= :'hi'
+          ORDER BY e.created_at,e.id LIMIT 30;
+          SELECT 'movement_total',m.unit,sum(m.quantity_delta),sum(m.cost_amount),m.currency
+          FROM fruit.v4_inventory_events e JOIN fruit.v4_movement_lines m ON m.tenant_id=e.tenant_id AND m.event_id=e.id
+          WHERE e.tenant_id='t-f635af91' AND e.ledger_subject_id=:'ledger' AND e.event_type IN ('receipt','dispatch') AND e.created_at >= :'lo' AND e.created_at <= :'hi'
+          GROUP BY m.unit,m.currency;
+          \set ledger '246bd44b-3b8c-4710-9cca-b1f7ccdf9c79'
+          SELECT DISTINCT 'scope',left(t.trace_id,8),l.ledger_code,left(l.id::text,8)
+          FROM trace_events t JOIN fruit.v4_employee_ledger_subjects b ON b.employee_id=t.employee_id AND b.tenant_id='t-f635af91'
+          JOIN fruit.v4_ledger_subjects l ON l.tenant_id=b.tenant_id AND l.id=b.ledger_subject_id
+          WHERE b.ledger_subject_id=:'ledger' AND t.started_at BETWEEN :'lo' AND :'hi' AND t.span='hermes.agent.run';
+          SELECT 'effective',d.doc_no,count(distinct e.id)
+          FROM fruit.v4_documents d JOIN fruit.v4_effective_events e ON e.document_id=d.id AND e.tenant_id=d.tenant_id AND e.ledger_subject_id=d.ledger_subject_id
+          WHERE d.tenant_id='t-f635af91' AND d.ledger_subject_id=:'ledger' AND btrim(d.doc_no) IN ('CS20261126-01','0008350','SO497284','0005298','0006828','0003442','S0496218','LM261122200457025','266846169','264123369','STP-SJJT/012','722020261000081936','26332000008656879051','26112000004443325621','DEMO-SH-20261012-74108536','DEMO-SH-20261021-92046318') GROUP BY 2;
+          SELECT 'invoices',count(1),sum(allocated_amount),sum(tax_amount) FROM fruit.v4_expense_evidence WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger' AND invoice_no IN ('26332000008656879051','26112000004443325621');
+          SELECT 'payments',count(1) FROM fruit.v4_cash_movements WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger' AND direction='outbound' AND ((amount=10050 AND (occurred_at AT TIME ZONE 'Asia/Shanghai')::date='2026-10-12') OR (amount=6000 AND (occurred_at AT TIME ZONE 'Asia/Shanghai')::date='2026-10-21') OR audit_origin::text LIKE '%DEMO-SH-20261012-74108536%' OR audit_origin::text LIKE '%DEMO-SH-20261021-92046318%');
+          SELECT 'inventory',unit,count(1),sum(quantity_on_hand),md5(string_agg(location_id::text||'|'||sku_id::text||'|'||coalesce(lot_id::text,'')||'|'||quantity_on_hand::numeric::text,',' ORDER BY location_id,sku_id,lot_id,quantity_on_hand)) FROM fruit.v4_inventory_positions WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger' GROUP BY unit ORDER BY unit;
+          WITH originals AS (
+           SELECT id,source_document_ref,details->'input'->>'amount' AS amount,occurred_at
+           FROM fruit.v4_inventory_events WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger' AND event_type='period_expense'
+           AND corrects_event_id IS NULL AND (source_document_ref IN ('26332000008656879051','26112000004443325621') OR details::text LIKE '%26332000008656879051%' OR details::text LIKE '%26112000004443325621%')
+          )
+          SELECT 'net',left(o.id::text,8),o.source_document_ref,o.amount,array_agg(left(c.id::text,8)),sum((c.details->'input'->>'amount')::numeric),o.amount::numeric+coalesce(sum((c.details->'input'->>'amount')::numeric),0)
+          FROM originals o LEFT JOIN fruit.v4_inventory_events c ON c.tenant_id='t-f635af91' AND c.ledger_subject_id=:'ledger' AND c.corrects_event_id=o.id
+          GROUP BY o.id,o.source_document_ref,o.amount;
+          SELECT 'receipt',count(1) FROM fruit.v4_effective_events WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger'
+          AND (source_document_ref IN ('0008350','SO497284') OR details::text LIKE '%0008350%' OR details::text LIKE '%SO497284%') AND event_type='receipt';
+          SELECT 'since',event_type,count(1),min(created_at AT TIME ZONE 'UTC'),max(created_at AT TIME ZONE 'UTC')
+          FROM fruit.v4_inventory_events
+          WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger' AND created_at >= :'lo' AND created_at <= :'hi'
+          GROUP BY event_type ORDER BY event_type;
+          SELECT 'current',id,source_document_ref,event_type,created_at AT TIME ZONE 'UTC',corrects_event_id,
+           (occurred_at AT TIME ZONE 'Asia/Shanghai')::date,details->'input'->>'periodMonth',details->'input'->>'category',details->'input'->>'amount'
+          FROM fruit.v4_inventory_events
+          WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger' AND created_at >= :'lo' AND created_at <= :'hi'
+          AND event_type IN ('receipt','period_expense') ORDER BY created_at LIMIT 30;
+          SELECT 'dispatch',count(1) FROM fruit.v4_effective_events WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger' AND (source_document_ref='CS20261126-01' OR details::text LIKE '%CS20261126-01%') AND event_type='dispatch';
+          SELECT 'batch',e.event_type,e.source_document_ref,p.party_name,s.sku_name,l.lot_code,m.unit,m.quantity_delta,m.unit_price,m.cost_amount,m.currency,e.details->'input'->'line'->>'amount'
+          FROM fruit.v4_effective_events e JOIN fruit.v4_movement_lines m ON m.tenant_id=e.tenant_id AND m.event_id=e.id
+          LEFT JOIN fruit.v4_parties p ON p.tenant_id=e.tenant_id AND p.id=e.party_id
+          LEFT JOIN fruit.v4_lots l ON l.tenant_id=m.tenant_id AND l.id=m.lot_id
+          LEFT JOIN fruit.v4_skus s ON s.tenant_id=m.tenant_id AND s.id=m.sku_id
+          WHERE e.tenant_id='t-f635af91' AND e.ledger_subject_id=:'ledger' AND e.created_at>=:'lo' AND e.event_type IN ('receipt','dispatch') ORDER BY e.created_at, m.unit_price LIMIT 15;
+          SELECT 'void',p.id,p.business_decision,p.finance_decision,left(p.applied_event_id::text,8),left(p.corrects_event_id::text,8),e.source_document_ref,p.status
+          FROM fruit.v4_correction_proposals p JOIN fruit.v4_inventory_events e ON e.tenant_id=p.tenant_id AND e.ledger_subject_id=p.ledger_subject_id AND p.corrects_event_id=e.id
+          WHERE p.tenant_id='t-f635af91' AND p.ledger_subject_id=:'ledger' AND p.created_at>=:'lo' AND e.created_at>=:'lo' ORDER BY p.created_at LIMIT 10;
+          SELECT 'decisions',left(id::text,8),business_decision,finance_decision,business_decided_at,finance_decided_at,left(applied_event_id::text,8),status
+          FROM fruit.v4_correction_proposals
+          WHERE tenant_id='t-f635af91' AND ledger_subject_id='246bd44b-3b8c-4710-9cca-b1f7ccdf9c79'
+          AND (business_decided_at>=:'lo' OR finance_decided_at>=:'lo') ORDER BY created_at LIMIT 10;
+          SELECT 'snapshot',event_type,count(1),md5(string_agg(id::text,',' ORDER BY id)) FROM fruit.v4_effective_events WHERE tenant_id='t-f635af91' AND ledger_subject_id=:'ledger' GROUP BY event_type ORDER BY event_type;
+          SELECT 'sku',e.event_type,e.source_document_ref,left(s.id::text,8),s.sku_name,left(s.sku_code,12),s.specification,p.party_name,m.quantity_delta,m.unit_price,m.cost_amount,e.details->'input'->'line'->>'amount'
+          FROM fruit.v4_effective_events e JOIN fruit.v4_movement_lines m ON m.tenant_id=e.tenant_id AND m.event_id=e.id
+          LEFT JOIN fruit.v4_parties p ON p.tenant_id=e.tenant_id AND p.id=e.party_id
+          JOIN fruit.v4_skus s ON s.tenant_id=m.tenant_id AND s.id=m.sku_id
+          WHERE e.tenant_id='t-f635af91' AND e.ledger_subject_id='246bd44b-3b8c-4710-9cca-b1f7ccdf9c79' AND e.created_at>=:'lo' AND e.event_type IN ('receipt','dispatch') ORDER BY e.created_at, m.unit_price LIMIT 15;
+          SELECT 'catalog',count(1),md5(string_agg(id::text,',' ORDER BY id)) FROM fruit.v4_skus WHERE tenant_id='t-f635af91';
+          SELECT 'active',profile_name FROM employee_shard_assignments WHERE tenant_id='t-f635af91' AND routing_enabled ORDER BY profile_name;
           ROLLBACK;
           SQL
+          timeout 25 docker exec -i --user node vecta-shard-t-f635af91-8df8475b python3 -I -B - <<'PYTHON'
+          import hashlib,json,os,re,datetime
+          from pathlib import Path
+          assert os.geteuid()!=0
+          root=Path('/data/vecta/hermes/profiles')
+          homes=sorted(p for p in root.glob('emp-*') if p.is_dir() and not p.is_symlink())
+          expected={'__init__.py': '39459cd43b35b0e96f5211eb70bb0f50', 'direct_review.py': 'dd1861ab7d2781fccf2da35e8afb0ebd', 'document_review.py': 'ffcd7d258ccdeec7358f24613156bbd4'}
+          results={}
+          for home in homes:
+           plugin=home/'plugins/fruit-v4-workbench-hooks'
+           f=plugin/'__init__.py'
+           if not f.is_file() or f.is_symlink():
+            results[home.name]='absent'
+            continue
+           if any(not (plugin/name).is_file() or (plugin/name).is_symlink() or hashlib.md5((plugin/name).read_bytes()).hexdigest()!=digest for name,digest in expected.items()):
+            results[home.name]='wrong_files'
+            continue
+           digest=hashlib.sha256(f.read_bytes()).hexdigest()
+           status='unproven'
+           for marker in home.glob('.fruit-v4-workbench-loaded.*.json'):
+            if marker.is_symlink():continue
+            obj=json.loads(marker.read_bytes())
+            pid=int(obj['pid'])
+            proc=Path('/proc')/str(pid)/'stat'
+            if not proc.is_file() or proc.read_text().rsplit(') ',1)[1].split()[19]!=str(obj['start_ticks']):continue
+            start=float(re.search(r'^btime (\d+)',Path('/proc/stat').read_text(),re.M)[1])+int(obj['start_ticks'])/os.sysconf('SC_CLK_TCK')
+            if obj.get('sha256')==digest and obj.get('path')==str(f.resolve()) and marker.stat().st_mtime>=start:
+             status='loaded'
+             break
+           results[home.name]=status
+          print('fleet',len(homes),sum(v=='loaded' for v in results.values()))
+          for profile,status in results.items():
+           print('profile',profile,status)
+          PYTHON
