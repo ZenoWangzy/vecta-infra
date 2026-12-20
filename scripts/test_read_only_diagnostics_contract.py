@@ -66,6 +66,27 @@ def main() -> None:
     assert 'echo "$SHARD_CONTAINER"' not in tools_wf and 'printf \'%s\' "$logs"' not in tools_wf, "no container name or raw log output"
     assert "present:" in tools_wf and "registered_count=" in tools_wf, "tool check prints presence and counts"
 
+    span_re = r"^([A-Za-z_.:-]|[vV]4)+$"
+    trace_wf = (ROOT / ".github/workflows/read-only-trace-breakdown.yml").read_text(encoding="utf-8")
+    assert span_re in trace_wf and "length(e.span) <= 80" in trace_wf, "span shape rule in the trace query"
+
+    def span_allowed(value):
+        return len(value) <= 80 and re.fullmatch(span_re, value) is not None
+
+    assert span_allowed("hermes.agent.run"), "letters, dots, allowed"
+    assert span_allowed("fruit-v4-workbench"), "v4 token allowed"
+    assert span_allowed("runtime:facade_v4"), "colon and underscore allowed"
+    assert not span_allowed("step 2"), "space refused"
+    assert not span_allowed("hermes-步骤"), "chinese refused"
+    assert not span_allowed("span9"), "other digits refused"
+    assert not span_allowed("a" * 81), "over 80 refused"
+
+    tools_wf = (ROOT / ".github/workflows/read-only-fruit-workbench-tools.yml").read_text(encoding="utf-8")
+    assert "mcp_schema_cache.json" in tools_wf and "HERMES_HOME" in tools_wf, "cache path from source"
+    assert "_configured" in tools_wf and "include" in tools_wf and "exclude" in tools_wf, "include and exclude flags"
+    assert '"absent"' not in tools_wf and "absent" not in tools_wf.split("PY", 1)[1].lower(), "unreadable fields are unknown, never absent"
+    assert "registered_count=" in tools_wf and "from_schema_cache_count=" in tools_wf, "startup counts"
+
     print("read-only diagnostic workflow contract: ok")
 
 

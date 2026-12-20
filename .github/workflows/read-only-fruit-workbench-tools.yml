@@ -28,63 +28,82 @@ jobs:
           [[ -n "$SHARD_CONTAINER" ]] || { echo "missing secret for SHARD_CONTAINER"; exit 1; }
           [[ "$SHARD_CONTAINER" =~ ^vecta-shard-[A-Za-z0-9-]{1,80}$ ]] || { echo "shard container name has an unexpected shape"; exit 1; }
 
-      - name: Tool list and schema cache (counts and presence only)
+      - name: Schema cache entry, tool presence and config filters (counts and flags only)
         shell: bash
         run: |
           set -euo pipefail
           docker exec -i "$SHARD_CONTAINER" python3 -I - <<'PY'
-          import json, re
-          NAMES = ["captureEcommerceLedgerContext", "manageFruitV4BatchSheetIntake", "manageFruitV4PurchaseOrderEntry", "manageFruitV4ReceiptEntry", "queryFruitV4StockCheckRowMarks"]
-          CACHE = "/data/openclaw/hermes/cache/mcp_schema_cache.json"
-          try:
-              data = json.load(open(CACHE, encoding="utf-8"))
-          except Exception:
-              print("cache_read=failed")
-              raise SystemExit(0)
-          found = []
-          def walk(node):
-              if isinstance(node, dict):
-                  tools = node.get("tools")
-                  if isinstance(tools, list):
-                      rest = {k: v for k, v in node.items() if k != "tools"}
-                      if "fruit-v4-workbench" in json.dumps(rest, ensure_ascii=False):
-                          for tool in tools:
-                              if isinstance(tool, dict) and isinstance(tool.get("name"), str):
-                                  found.append(tool["name"])
-                  for value in node.values():
-                      walk(value)
-              elif isinstance(node, list):
-                  for value in node:
-                      walk(value)
-          walk(data)
-          names = set(found)
-          print(f"tool_count={len(names)}")
-          for name in NAMES:
-              print(f"present:{name}={'yes' if name in names else 'no'}")
-          for key in ("written_at", "ttl", "ttl_seconds"):
-              value = None
-              def find(node):
-                  global value
-                  if isinstance(node, dict):
-                      if key in node and value is None:
-                          value = node[key]
-                      for v in node.values():
-                          find(v)
-                  elif isinstance(node, list):
-                      for v in node:
-                          find(v)
-              find(data)
-              if value is not None and key != "ttl_seconds":
-                  print(f"cache_{key}={value}")
+          import json
+          import os
           
+          NAMES = ["captureEcommerceLedgerContext", "manageFruitV4BatchSheetIntake", "manageFruitV4PurchaseOrderEntry", "manageFruitV4ReceiptEntry", "queryFruitV4StockCheckRowMarks"]
+          SERVER_HINT = "fruit-v4-workbench"
+          HOME = os.environ.get("HERMES_HOME") or "/opt/data"
+          
+          
+          def out(key, value):
+              print(f"{key}={value}")
+          
+          
+          def load_json(path):
+              try:
+                  with open(path, encoding="utf-8-sig") as handle:
+                      data = json.load(handle)
+                  return data if isinstance(data, dict) else None
+              except Exception:
+                  return None
+          
+          
+          cache = load_json(os.path.join(HOME, "cache", "mcp_schema_cache.json"))
+          keys = [k for k in (cache or {}) if SERVER_HINT in str(k) and isinstance(cache[k], dict)]
+          entry = cache[keys[0]] if len(keys) == 1 else None
+          if entry is None:
+              out("tool_count", "unknown")
+              for name in NAMES:
+                  out("present:" + name, "unknown")
+              out("cache_written_at", "unknown")
+              out("cache_ttl_ms", "unknown")
+          else:
+              names = set()
+              for tool in entry.get("tools") or []:
+                  if isinstance(tool, dict) and isinstance(tool.get("name"), str):
+                      names.add(tool["name"])
+              out("tool_count", len(names))
+              for name in NAMES:
+                  out("present:" + name, "yes" if name in names else "no")
+              written = entry.get("written_at")
+              out("cache_written_at", written if isinstance(written, (int, float)) else "unknown")
+              ttl = entry.get("ttl_ms")
+              if isinstance(ttl, (int, float)):
+                  out("cache_ttl_ms", ttl)
+              else:
+                  out("cache_ttl_ms", "none_set" if "ttl_ms" not in entry else "unknown")
+          
+          servers = None
+          try:
+              import yaml
+              with open(os.path.join(HOME, "config.yaml"), encoding="utf-8") as handle:
+                  cfg = yaml.safe_load(handle) or {}
+              raw = cfg.get("mcp_servers") if isinstance(cfg, dict) else None
+              servers = raw if isinstance(raw, dict) else {}
+          except Exception:
+              servers = None
+          hits = [v for k, v in (servers or {}).items() if SERVER_HINT in str(k) and isinstance(v, dict)]
+          for field in ("include", "exclude"):
+              if servers is None or len(hits) != 1:
+                  out("tools_" + field + "_configured", "unknown")
+              else:
+                  tools_filter = hits[0].get("tools") or {}
+                  listed = tools_filter.get(field) if isinstance(tools_filter, dict) else None
+                  out("tools_" + field + "_configured", "yes" if listed else "no")
           PY
 
-      - name: Startup registration counts (numbers only)
+      - name: Startup registration counts (numbers only, unknown when not found in logs)
         shell: bash
         run: |
           set -euo pipefail
           logs="$(docker logs "$SHARD_CONTAINER" 2>&1 || true)"
-          reg="$(printf '%s\n' "$logs" | grep -oiE 'registered[^0-9]{0,20}[0-9]+' | grep -oE '[0-9]+' | tail -1 || true)"
-          cache="$(printf '%s\n' "$logs" | grep -oiE 'from schema cache[^0-9]{0,20}[0-9]+' | grep -oE '[0-9]+' | tail -1 || true)"
+          reg="$(printf '%s\n' "$logs" | grep -oE 'MCP: registered [0-9]+ tool\(s\) from' | grep -oE '[0-9]+' | tail -1 || true)"
+          lazy="$(printf '%s\n' "$logs" | grep -oE 'registered [0-9]+ lazy tool\(s\) from schema cache' | grep -oE '[0-9]+' | tail -1 || true)"
           printf 'registered_count=%s\n' "${reg:-unknown}"
-          printf 'from_schema_cache_count=%s\n' "${cache:-unknown}"
+          printf 'from_schema_cache_count=%s\n' "${lazy:-unknown}"
