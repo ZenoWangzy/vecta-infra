@@ -1,0 +1,90 @@
+name: Read-only fruit workbench tool list check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: [self-hosted, mypc, prod-build]
+    timeout-minutes: 5
+    env:
+      SHARD_CONTAINER: ${{ secrets.DIAG_SHARD_CONTAINER }}
+    steps:
+      - name: Refuse root runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(id -u)" == "0" ]]; then
+            echo "runner is root, stop"
+            exit 1
+          fi
+
+      - name: Validate shard container name
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$SHARD_CONTAINER" ]] || { echo "missing secret for SHARD_CONTAINER"; exit 1; }
+          [[ "$SHARD_CONTAINER" =~ ^vecta-shard-[A-Za-z0-9-]{1,80}$ ]] || { echo "shard container name has an unexpected shape"; exit 1; }
+
+      - name: Tool list and schema cache (counts and presence only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -i "$SHARD_CONTAINER" python3 -I - <<'PY'
+          import json, re
+          NAMES = ["captureEcommerceLedgerContext", "manageFruitV4BatchSheetIntake", "manageFruitV4PurchaseOrderEntry", "manageFruitV4ReceiptEntry", "queryFruitV4StockCheckRowMarks"]
+          CACHE = "/data/openclaw/hermes/cache/mcp_schema_cache.json"
+          try:
+              data = json.load(open(CACHE, encoding="utf-8"))
+          except Exception:
+              print("cache_read=failed")
+              raise SystemExit(0)
+          found = []
+          def walk(node):
+              if isinstance(node, dict):
+                  tools = node.get("tools")
+                  if isinstance(tools, list):
+                      rest = {k: v for k, v in node.items() if k != "tools"}
+                      if "fruit-v4-workbench" in json.dumps(rest, ensure_ascii=False):
+                          for tool in tools:
+                              if isinstance(tool, dict) and isinstance(tool.get("name"), str):
+                                  found.append(tool["name"])
+                  for value in node.values():
+                      walk(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value)
+          walk(data)
+          names = set(found)
+          print(f"tool_count={len(names)}")
+          for name in NAMES:
+              print(f"present:{name}={'yes' if name in names else 'no'}")
+          for key in ("written_at", "ttl", "ttl_seconds"):
+              value = None
+              def find(node):
+                  global value
+                  if isinstance(node, dict):
+                      if key in node and value is None:
+                          value = node[key]
+                      for v in node.values():
+                          find(v)
+                  elif isinstance(node, list):
+                      for v in node:
+                          find(v)
+              find(data)
+              if value is not None and key != "ttl_seconds":
+                  print(f"cache_{key}={value}")
+          
+          PY
+
+      - name: Startup registration counts (numbers only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          logs="$(docker logs "$SHARD_CONTAINER" 2>&1 || true)"
+          reg="$(printf '%s\n' "$logs" | grep -oiE 'registered[^0-9]{0,20}[0-9]+' | grep -oE '[0-9]+' | tail -1 || true)"
+          cache="$(printf '%s\n' "$logs" | grep -oiE 'from schema cache[^0-9]{0,20}[0-9]+' | grep -oE '[0-9]+' | tail -1 || true)"
+          printf 'registered_count=%s\n' "${reg:-unknown}"
+          printf 'from_schema_cache_count=%s\n' "${cache:-unknown}"

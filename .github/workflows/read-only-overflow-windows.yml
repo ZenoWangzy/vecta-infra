@@ -56,7 +56,7 @@ jobs:
           done
           [[ "$REQUEST_ID" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]] || { echo "request_id must be a lowercase UUID"; exit 1; }
 
-      - name: Context overflow numbers in the two windows
+      - name: Overflow counts and maximum per window (no raw text)
         shell: bash
         run: |
           set -euo pipefail
@@ -64,8 +64,9 @@ jobs:
             if [[ "$label" == A ]]; then since="$WINDOW_A_SINCE"; until="$WINDOW_A_UNTIL"; else since="$WINDOW_B_SINCE"; until="$WINDOW_B_UNTIL"; fi
             hits="$(docker logs --since "$since" --until "$until" openclaw-litellm 2>&1 \
               | grep -oE '(ContextWindowExceeded|contextwindowexceeded|maximum context|[0-9]{4,} ?tokens?|tokens?[^0-9]{0,15}[0-9]{4,})[^0-9]{0,40}[0-9]{4,}|maximum[^0-9]{0,40}[0-9]{4,}' || true)"
-            printf 'window=%s fragment_count=%s\n' "$label" "$(printf '%s' "$hits" | grep -c . || true)"
-            printf '%s\n' "$hits" | grep -oE '[0-9]{4,}' | sed "s/^/window=$label number=/" || true
+            matches="$(printf '%s' "$hits" | grep -c . || true)"
+            max="$(printf '%s\n' "$hits" | grep -oE '[0-9]{4,}' | sort -n | tail -1 || true)"
+            printf 'window=%s matches=%s max_number=%s\n' "$label" "$matches" "${max:-none}"
           done
 
       - name: Count shard log lines for the request in window A

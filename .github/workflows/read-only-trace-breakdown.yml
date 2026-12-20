@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           [[ "$TRACE_ID" =~ ^[a-f0-9]{32}$ ]] || { echo "trace_id must be 32 lowercase hex"; exit 1; }
 
-      - name: Trace rows with fixed columns only
+      - name: Trace rows, closed value sets only
         shell: bash
         run: |
           set -euo pipefail
@@ -44,12 +44,12 @@ jobs:
           SELECT jsonb_build_object(
             'trace_id', e.trace_id,
             'span_id', e.span_id,
-            'span', e.span,
-            'event', e.event,
-            'service', e.service,
+            'span', CASE WHEN e.span IN ('fleet.openai.chat', 'fleet.shard.route', 'fleet.shard.admission', 'fleet.request.enrich', 'fleet.upstream.fetch', 'runtime.facade.receive', 'runtime.facade.hermes.chat', 'hermes.agent.run', 'hermes.litellm.chat', 'hermes.tool.call', 'hermes.mcp.call', 'hermes.fruit.rules') THEN e.span ELSE 'other' END,
+            'event', CASE WHEN e.event IN ('span_started', 'span_completed', 'span_failed') THEN e.event ELSE 'other' END,
+            'service', CASE WHEN e.service IN ('fleet-gateway', 'employee-runtime', 'hermes-agent') THEN e.service ELSE 'other' END,
             'started_at', e.started_at,
             'duration_ms', e.duration_ms,
-            'model', e.model,
+            'model', CASE WHEN e.model ~ '^[A-Za-z0-9._-]{1,40}$' THEN e.model ELSE 'other' END,
             'prompt_tokens', e.prompt_tokens,
             'completion_tokens', e.completion_tokens
           )::text
@@ -58,3 +58,8 @@ jobs:
           ORDER BY e.started_at, e.id;
           ROLLBACK;
           SQL
+
+      - name: Remove trace rows file
+        if: always()
+        shell: bash
+        run: rm -f trace-rows.jsonl

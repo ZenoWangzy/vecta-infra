@@ -9,6 +9,7 @@ WORKFLOWS = (
     ".github/workflows/read-only-overflow-windows.yml",
     ".github/workflows/read-only-trace-breakdown.yml",
     ".github/workflows/read-only-operator-idle.yml",
+    ".github/workflows/read-only-fruit-workbench-tools.yml",
 )
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 HEX32 = re.compile(r"\b[a-f0-9]{32}\b")
@@ -47,12 +48,23 @@ def main() -> None:
 
     idle = (ROOT / WORKFLOWS[2]).read_text(encoding="utf-8")
     assert "operator_idle_over_30min=" in idle, "idle check prints one line"
-    assert "-v emp=" in idle and ":'emp'" in idle, "operator ids passed as psql variables"
+    assert "\\getenv emp OP_EMPLOYEE_ID" in idle and ":'emp'" in idle, "operator ids read inside psql from env"
+    assert "-e OP_EMPLOYEE_ID" in idle and "-v emp=" not in idle, "no identifier on the command line"
+    assert "no_matching_records" in idle and "fruit_v4_runtime" in idle and "tenant_id = :'tenant'" in idle, "three-state, tenant filter, runtime role"
+    assert idle.index("matched_rows=") < idle.index('operator_idle_over_30min=$state'), "matched rows printed before the decision"
+    assert 'if [[ "$n" == "0" ]]' in idle and idle.index('if [[ "$n" == "0" ]]') < idle.index('operator_idle_over_30min=$state'), "zero rows never yes"
+    assert "max_number=" in overflow and 'echo "$hits"' not in overflow, "overflow prints counts and maximum only"
+    assert "if: always()" in trace and "rm -f trace-rows.jsonl" in trace, "trace rows file removed"
 
     for rel in WORKFLOWS:
         assert "vars." not in (ROOT / rel).read_text(encoding="utf-8"), f"{rel}: identifiers come from secrets, not variables"
     assert "secrets.DIAG_OPERATOR_LEDGER" in idle and "secrets.DIAG_OPERATOR_TENANT" in idle, "idle identifiers from secrets"
     assert "request_line_count=" in overflow and "session" not in overflow.lower().split("count shard log lines")[-1], "shard step prints a count only"
+
+    tools_wf = (ROOT / ".github/workflows/read-only-fruit-workbench-tools.yml").read_text(encoding="utf-8")
+    assert 'docker exec -i "$SHARD_CONTAINER" python3 -I -' in tools_wf, "tool check runs its program inside the shard"
+    assert 'echo "$SHARD_CONTAINER"' not in tools_wf and 'printf \'%s\' "$logs"' not in tools_wf, "no container name or raw log output"
+    assert "present:" in tools_wf and "registered_count=" in tools_wf, "tool check prints presence and counts"
 
     print("read-only diagnostic workflow contract: ok")
 
