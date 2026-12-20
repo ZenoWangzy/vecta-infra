@@ -1,0 +1,51 @@
+name: Read-only context overflow and trace timeline
+
+# Manual only. Fixed queries; prints times and numbers, never conversation text, accounts or keys.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: [self-hosted, mypc, prod-build]
+    timeout-minutes: 8
+    steps:
+      - name: Trace timeline for fixed trace id
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -i openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -A -t -F '|' -v ON_ERROR_STOP=1 -f - <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout='20s';
+          SELECT span, event, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS start_utc, duration_ms
+          FROM trace_events
+          WHERE trace_id = '9667561af3e102c226c0f1286f348092'
+            AND span IN ('fleet.openai.chat', 'fleet.shard.route', 'hermes.agent.run')
+          ORDER BY started_at, id;
+          ROLLBACK;
+          SQL
+
+      - name: Context overflow numbers in two fixed windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          for win in "A 2026-12-20T14:57:30Z 2026-12-20T14:58:30Z" "B 2026-12-20T16:34:00Z 2026-12-20T16:35:00Z"; do
+            read -r label since until <<<"$win"
+            hits="$(docker logs --since "$since" --until "$until" openclaw-litellm 2>&1 \
+              | grep -oE '(ContextWindowExceeded|contextwindowexceeded|maximum context|[0-9]{4,} ?tokens?|tokens?[^0-9]{0,15}[0-9]{4,})[^0-9]{0,40}[0-9]{4,}|maximum[^0-9]{0,40}[0-9]{4,}' || true)"
+            printf 'window=%s fragment_count=%s\n' "$label" "$(printf '%s' "$hits" | grep -c . || true)"
+            printf '%s\n' "$hits" | grep -oE '[0-9]{4,}' | sed "s/^/window=$label number=/" || true
+          done
+
+      - name: Shard log count for the overflow request id
+        shell: bash
+        run: |
+          set -euo pipefail
+          total=0
+          while IFS= read -r name; do
+            [[ "$name" == vecta-shard-* ]] || continue
+            n="$(docker logs --since 2026-12-20T14:57:30Z --until 2026-12-20T14:58:30Z "$name" 2>&1 | grep -c 'd27a7c85-2df6-4245-b345-5f24252e80f0' || true)"
+            total=$((total + n))
+          done <<< "$(docker ps -a --format '{{.Names}}')"
+          printf 'request_d27a7c85_shard_lines=%d\n' "$total"
