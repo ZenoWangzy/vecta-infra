@@ -62,20 +62,33 @@ jobs:
           set -euo pipefail
           for label in A B; do
             if [[ "$label" == A ]]; then since="$WINDOW_A_SINCE"; until="$WINDOW_A_UNTIL"; else since="$WINDOW_B_SINCE"; until="$WINDOW_B_UNTIL"; fi
-            hits="$(docker logs --since "$since" --until "$until" openclaw-litellm 2>&1 \
-              | grep -oE '(ContextWindowExceeded|contextwindowexceeded|maximum context|[0-9]{4,} ?tokens?|tokens?[^0-9]{0,15}[0-9]{4,})[^0-9]{0,40}[0-9]{4,}|maximum[^0-9]{0,40}[0-9]{4,}' || true)"
+            log="$(mktemp)"
+            if ! docker logs --since "$since" --until "$until" openclaw-litellm >"$log" 2>&1; then
+              echo "log_read_failed window=$label"
+              exit 1
+            fi
+            hits="$(grep -oE '(ContextWindowExceeded|contextwindowexceeded|maximum context|[0-9]{4,} ?tokens?|tokens?[^0-9]{0,15}[0-9]{4,})[^0-9]{0,40}[0-9]{4,}|maximum[^0-9]{0,40}[0-9]{4,}' "$log" || true)"
             matches="$(printf '%s' "$hits" | grep -c . || true)"
             max="$(printf '%s\n' "$hits" | grep -oE '[0-9]{4,}' | sort -n | tail -1 || true)"
             printf 'window=%s matches=%s max_number=%s\n' "$label" "$matches" "${max:-none}"
+            rm -f "$log"
           done
 
       - name: Count shard log lines for the request in window A
         shell: bash
         run: |
           set -euo pipefail
+          names="$(docker ps -a --format '{{.Names}}')" || { echo "log_read_failed container_list"; exit 1; }
           total=0
           while IFS= read -r name; do
-            n="$(docker logs --since "$WINDOW_A_SINCE" --until "$WINDOW_A_UNTIL" "$name" 2>&1 | grep -c -F -- "$REQUEST_ID" || true)"
+            case "$name" in vecta-shard-*) ;; *) continue ;; esac
+            log="$(mktemp)"
+            if ! docker logs --since "$WINDOW_A_SINCE" --until "$WINDOW_A_UNTIL" "$name" >"$log" 2>&1; then
+              echo "log_read_failed shard"
+              exit 1
+            fi
+            n="$(grep -c -F -- "$REQUEST_ID" "$log" || true)"
             total=$((total + n))
-          done < <(docker ps -a --format '{{.Names}}' | grep '^vecta-shard-' || true)
+            rm -f "$log"
+          done <<< "$names"
           printf 'request_line_count=%d\n' "$total"

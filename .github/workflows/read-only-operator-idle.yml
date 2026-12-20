@@ -1,4 +1,4 @@
-name: Read-only operator idle check
+name: Read-only operator has-records check
 
 on:
   workflow_dispatch:
@@ -29,41 +29,35 @@ jobs:
         run: |
           set -euo pipefail
           for name in OP_EMPLOYEE_ID OP_LOGIN OP_TENANT_ID OP_LEDGER_ID; do
-            [[ -n "${!name:-}" ]] || { echo "missing secret for $name"; exit 1; }
+            [[ -n "$(printenv "$name")" ]] || { echo "missing secret for $name"; exit 1; }
           done
 
-      - name: Operator idle over 30 minutes (three-state)
+      - name: Has records for the operator (no counts printed)
         shell: bash
         run: |
           set -euo pipefail
-          row="$(docker exec -i -e OP_EMPLOYEE_ID -e OP_LOGIN -e OP_TENANT_ID -e OP_LEDGER_ID openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -q -A -t -v ON_ERROR_STOP=1 -f - <<'SQL'
+          n="$(docker exec -i -e OP_EMPLOYEE_ID -e OP_LOGIN -e OP_TENANT_ID -e OP_LEDGER_ID openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -q -A -t -v ON_ERROR_STOP=1 -f - <<'SQL'
           \getenv emp OP_EMPLOYEE_ID
           \getenv login OP_LOGIN
           \getenv tenant OP_TENANT_ID
           \getenv ledger OP_LEDGER_ID
           BEGIN READ ONLY;
           SET LOCAL statement_timeout='20s';
-          SET LOCAL TIME ZONE 'Asia/Shanghai';
           SET LOCAL ROLE fruit_v4_runtime;
           SELECT set_config('app.current_tenant', :'tenant', true), set_config('app.tenant_id', :'tenant', true), set_config('app.current_employee', :'emp', true), set_config('app.subject_id', :'emp', true) \g /dev/null
-          SELECT count(*)::text || '|' || CASE WHEN max(at) IS NULL THEN 'none'
-            WHEN max(at) < now() - interval '30 minutes' THEN 'yes' ELSE 'no' END
-          FROM (
-            SELECT created_at AS at FROM fruit.v4_inventory_events
+          SELECT count(*) FROM (
+            SELECT id FROM fruit.v4_inventory_events
             WHERE tenant_id = :'tenant' AND ledger_subject_id = :'ledger' AND submitted_by_employee_id = :'emp'
             UNION ALL
-            SELECT created_at FROM fruit.v4_business_policy_versions
+            SELECT id FROM fruit.v4_business_policy_versions
             WHERE tenant_id = :'tenant' AND created_by = :'login'
           ) x;
           ROLLBACK;
           SQL
-          )"
-          n="${row%%|*}"
-          state="${row#*|}"
-          echo "matched_rows=$n"
-          if [[ "$n" == "0" ]]; then
-            echo "no_matching_records"
+          )" || { echo "query_failed"; exit 1; }
+          if [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )); then
+            echo "has_records=yes"
+          else
+            echo "has_records=no"
             exit 1
           fi
-          [[ "$state" == yes || "$state" == no ]] || { echo "no_matching_records"; exit 1; }
-          echo "operator_idle_over_30min=$state"

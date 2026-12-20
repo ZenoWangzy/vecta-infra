@@ -102,7 +102,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          logs="$(docker logs "$SHARD_CONTAINER" 2>&1 || true)"
+          logs="$(docker logs "$SHARD_CONTAINER" 2>&1)" || { echo "log_read_failed shard"; exit 1; }
           reg="$(printf '%s\n' "$logs" | grep -oE 'MCP: registered [0-9]+ tool\(s\) from' | grep -oE '[0-9]+' | tail -1 || true)"
           lazy="$(printf '%s\n' "$logs" | grep -oE 'registered [0-9]+ (lazy )?tool\(s\) from schema cache' | grep -oE '[0-9]+' | tail -1 || true)"
           printf 'registered_count=%s\n' "${reg:-unknown}"
