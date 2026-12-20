@@ -104,6 +104,6 @@ jobs:
           set -euo pipefail
           logs="$(docker logs "$SHARD_CONTAINER" 2>&1 || true)"
           reg="$(printf '%s\n' "$logs" | grep -oE 'MCP: registered [0-9]+ tool\(s\) from' | grep -oE '[0-9]+' | tail -1 || true)"
-          lazy="$(printf '%s\n' "$logs" | grep -oE 'registered [0-9]+ lazy tool\(s\) from schema cache' | grep -oE '[0-9]+' | tail -1 || true)"
+          lazy="$(printf '%s\n' "$logs" | grep -oE 'registered [0-9]+ (lazy )?tool\(s\) from schema cache' | grep -oE '[0-9]+' | tail -1 || true)"
           printf 'registered_count=%s\n' "${reg:-unknown}"
           printf 'from_schema_cache_count=%s\n' "${lazy:-unknown}"
