@@ -289,6 +289,28 @@ jobs:
           fi
           printf 'mypc-release: build and deploy services=%s\n' "${derived_services:-none}"
 
+      - name: Verify production file hotfix ancestry
+        if: inputs.scoped_manifest != '' || steps.plan.outputs.services != '' || steps.plan.outputs.build_full_image_set == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
+          SOURCE_SHA: ${{ steps.postsubmit.outputs.sha }}
+          AGENT_HOME: /home/github-runner/.vecta-agent/mypc-release
+        run: |
+          set -euo pipefail
+          registry="$(ssh -o BatchMode=yes -o ConnectTimeout=15 root@127.0.0.1 '
+            path=/data/ocee/release-drift-carried.tsv
+            if [ -e "$path" ] || [ -L "$path" ]; then cat -- "$path"; fi
+          ')"
+          [[ -n "$registry" ]] || exit 0
+          carriers="$(bash vecta/scripts/release/release-drift-carried.sh vecta ZenoWangzy/vecta "$SOURCE_SHA" \
+            <<< "$registry" 2> >(sed -n '1,20p' >&2))"
+          expected="$(awk -F '\t' 'NF && !/^#/ && $1 != "image" {seen[$1,$2]=1} END {print length(seen)}' <<< "$registry")"
+          resolved="$(awk '/^--carried(-main)?$/ {n++} END {print n+0}' <<< "$carriers")"
+          if [[ "$resolved" != "$expected" ]]; then
+            echo "::error::Only $resolved of $expected registered file paths are carried by $SOURCE_SHA. Reconcile hotfix sources before building."
+            exit 1
+          fi
+
   build:
     if: >-
       inputs.dry_run != true &&

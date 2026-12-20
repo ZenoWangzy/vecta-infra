@@ -277,7 +277,29 @@ def release_source_plan_proof(workflow: dict[str, object]) -> None:
     fetch_index = names.index("Fetch selected Vecta source and main history")
     evidence_index = names.index("Select newest green Postsubmit SHA and validate source")
     plan_index = names.index("Print diff-derived service plan")
-    assert select_index < live_index < fetch_index < evidence_index < plan_index
+    drift_index = names.index("Verify production file hotfix ancestry")
+    assert select_index < live_index < fetch_index < evidence_index < plan_index < drift_index
+    drift = validate_steps[drift_index]
+    assert drift["env"]["SOURCE_SHA"] == "${{ steps.postsubmit.outputs.sha }}"
+    assert drift["env"]["GH_TOKEN"] == "${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}"
+    assert workflow["jobs"]["build"]["needs"] == "validate"
+    drift_run = drift["run"]
+    assert "set -euo pipefail" in drift_run
+    assert "/data/ocee/release-drift-carried.tsv" in drift_run
+    assert 'release-drift-carried.sh vecta ZenoWangzy/vecta "$SOURCE_SHA"' in drift_run
+    comparison = drift_run[drift_run.index('expected="$(awk'):]
+    path = "/app/packages/fruit-industry-pack/dist/v4/action-service.js"
+    key = f"vecta-fruit-industry-pack-canary\t{path}"
+    registry = f"{key}\t9719\t/pr\n{key}\tinstalled_from=8c287c5b4918132e2600996ad1c91703fec09880\t/main"
+    registry += "\nimage\tfleet-gateway\tsha256:abc\t9719"
+    for label, expected_rc in (("", 1), ("--carried", 0), ("--carried-main", 0)):
+        carriers = f"{label}\nvecta-fruit-industry-pack-canary:{path}=/copy" if label else ""
+        result = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", comparison],
+            env={**os.environ, "registry": registry, "carriers": carriers, "SOURCE_SHA": "c6d1a8ba"},
+            capture_output=True, text=True,
+        )
+        assert result.returncode == expected_rc, (label, result.stderr)
 
     candidate = validate_steps[evidence_index]
     assert candidate.get("id") == "postsubmit"
