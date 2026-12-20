@@ -85,6 +85,51 @@ def check_static(path, text):
     assert not UUID.search(text), f"{path.name}: no fixed request id literal"
 
 
+def run_idle_with_fake_docker(script, exec_out, exec_fail):
+    work = Path(tempfile.mkdtemp())
+    fake = work / "docker"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$FAKE_EXEC_FAIL" = "1" ]; then echo boom >&2; exit 1; fi\n'
+        'printf "%s\\n" "$FAKE_EXEC_OUT"; exit 0\n',
+        encoding="utf-8",
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    script_path = work / "step.sh"
+    script_path.write_text(script, encoding="utf-8")
+    env = dict(os.environ)
+    env.update({
+        "PATH": f"{work}:{env['PATH']}",
+        "OP_EMPLOYEE_ID": "00000000-0000-4000-8000-000000000001",
+        "OP_LOGIN": "sample_login",
+        "OP_TENANT_ID": "00000000-0000-4000-8000-000000000002",
+        "OP_LEDGER_ID": "00000000-0000-4000-8000-000000000003",
+        "FAKE_EXEC_OUT": exec_out,
+        "FAKE_EXEC_FAIL": "1" if exec_fail else "0",
+    })
+    return subprocess.run(["bash", str(script_path)], env=env, capture_output=True, text=True, timeout=60)
+
+
+def check_idle_behaviour():
+    text = IDLE.read_text(encoding="utf-8")
+    step = step_block(text, "Has records for the operator (no counts printed)")
+
+    empty = run_idle_with_fake_docker(step, "0|0", exec_fail=False)
+    assert empty.returncode != 0, "no records must be non-zero"
+    assert empty.stdout.strip() == "has_records=no", empty.stdout + empty.stderr
+
+    idle = run_idle_with_fake_docker(step, "1|0", exec_fail=False)
+    assert idle.returncode == 0, idle.stderr
+    assert idle.stdout.splitlines() == ["has_records=yes", "operator_idle_over_30min=yes"], idle.stdout
+
+    active = run_idle_with_fake_docker(step, "3|2", exec_fail=False)
+    assert active.returncode == 0, active.stderr
+    assert active.stdout.splitlines() == ["has_records=yes", "operator_idle_over_30min=no"], active.stdout
+
+    failed = run_idle_with_fake_docker(step, "", exec_fail=True)
+    assert failed.returncode != 0 and "query_failed" in failed.stdout, failed.stdout + failed.stderr
+
+
 def check_overflow_behaviour():
     text = OVERFLOW.read_text(encoding="utf-8")
     counting = step_block(text, "Overflow counts and maximum per window (no raw text)")
@@ -129,7 +174,8 @@ def main() -> None:
     idle = texts[IDLE]
     assert "SET LOCAL ROLE fruit_v4_runtime" in idle, "idle query runs as the runtime role"
     assert "\\getenv emp OP_EMPLOYEE_ID" in idle and "-e OP_EMPLOYEE_ID" in idle and "-v emp=" not in idle, "identifiers from env"
-    assert "has_records=" in idle and "matched_rows" not in idle and "operator_idle_over_30min" not in idle, "only has_records is printed"
+    assert "has_records=" in idle and "operator_idle_over_30min=" in idle and "matched_rows" not in idle, "only the two state lines are printed"
+    assert "count(*), count(*) FILTER" in idle and "interval '30 minutes'" in idle, "30-minute window counted in SQL"
     assert "count(*)" in idle and "tenant_id = :'tenant'" in idle, "tenant filter and count"
     assert "exit 1" in idle.split("has_records=no", 1)[1].split("fi", 1)[0], "no records exits non-zero"
 
@@ -141,6 +187,7 @@ def main() -> None:
     assert '"absent"' not in tools and "absent" not in tools.split("PY", 1)[1].lower(), "unreadable fields unknown"
 
     check_overflow_behaviour()
+    check_idle_behaviour()
     print("read-only diagnostic workflow contract: ok")
 
 

@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          n="$(docker exec -i -e OP_EMPLOYEE_ID -e OP_LOGIN -e OP_TENANT_ID -e OP_LEDGER_ID openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -q -A -t -v ON_ERROR_STOP=1 -f - <<'SQL'
+          out="$(docker exec -i -e OP_EMPLOYEE_ID -e OP_LOGIN -e OP_TENANT_ID -e OP_LEDGER_ID openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -q -A -t -v ON_ERROR_STOP=1 -f - <<'SQL'
           \getenv emp OP_EMPLOYEE_ID
           \getenv login OP_LOGIN
           \getenv tenant OP_TENANT_ID
@@ -45,19 +45,21 @@ jobs:
           SET LOCAL statement_timeout='20s';
           SET LOCAL ROLE fruit_v4_runtime;
           SELECT set_config('app.current_tenant', :'tenant', true), set_config('app.tenant_id', :'tenant', true), set_config('app.current_employee', :'emp', true), set_config('app.subject_id', :'emp', true) \g /dev/null
-          SELECT count(*) FROM (
-            SELECT id FROM fruit.v4_inventory_events
+          SELECT count(*), count(*) FILTER (WHERE created_at > now() - interval '30 minutes') FROM (
+            SELECT id, created_at FROM fruit.v4_inventory_events
             WHERE tenant_id = :'tenant' AND ledger_subject_id = :'ledger' AND submitted_by_employee_id = :'emp'
             UNION ALL
-            SELECT id FROM fruit.v4_business_policy_versions
+            SELECT id, created_at FROM fruit.v4_business_policy_versions
             WHERE tenant_id = :'tenant' AND created_by = :'login'
           ) x;
           ROLLBACK;
           SQL
           )" || { echo "query_failed"; exit 1; }
-          if [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )); then
-            echo "has_records=yes"
-          else
+          IFS='|' read -r n recent <<< "$out"
+          [[ "$n" =~ ^[0-9]+$ && "$recent" =~ ^[0-9]+$ ]] || { echo "query_failed"; exit 1; }
+          if (( n == 0 )); then
             echo "has_records=no"
             exit 1
           fi
+          echo "has_records=yes"
+          if (( recent > 0 )); then echo "operator_idle_over_30min=no"; else echo "operator_idle_over_30min=yes"; fi
