@@ -1,6 +1,6 @@
-name: Read-only context overflow and trace timeline
+name: Read-only overflow windows and shiyao last activity
 
-# Manual only. Fixed queries; prints times and numbers, never conversation text, accounts or keys.
+# Manual only. Fixed queries; prints times, numbers and session ids only. No conversation text, account names or keys.
 on:
   workflow_dispatch:
 
@@ -10,22 +10,11 @@ jobs:
   probe:
     runs-on: [self-hosted, mypc, prod-build]
     timeout-minutes: 8
+    env:
+      DIAG_TENANT: ${{ vars.DIAG_SHIYAO_TENANT }}
+      DIAG_LEDGER: ${{ vars.DIAG_SHIYAO_LEDGER }}
+      DIAG_LOGIN: ${{ vars.DIAG_SHIYAO_LOGIN }}
     steps:
-      - name: Trace timeline for fixed trace id
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker exec -i openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -A -t -F '|' -v ON_ERROR_STOP=1 -f - <<'SQL'
-          BEGIN READ ONLY;
-          SET LOCAL statement_timeout='20s';
-          SELECT span, event, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS start_utc, duration_ms
-          FROM trace_events
-          WHERE trace_id = '9667561af3e102c226c0f1286f348092'
-            AND span IN ('fleet.openai.chat', 'fleet.shard.route', 'hermes.agent.run')
-          ORDER BY started_at, id;
-          ROLLBACK;
-          SQL
-
       - name: Context overflow numbers in two fixed windows
         shell: bash
         run: |
@@ -38,14 +27,31 @@ jobs:
             printf '%s\n' "$hits" | grep -oE '[0-9]{4,}' | sed "s/^/window=$label number=/" || true
           done
 
-      - name: Shard log count for the overflow request id
+      - name: Session id for the overflow request in shard logs
         shell: bash
         run: |
           set -euo pipefail
-          total=0
-          while IFS= read -r name; do
-            [[ "$name" == vecta-shard-* ]] || continue
-            n="$(docker logs --since 2026-12-20T14:57:30Z --until 2026-12-20T14:58:30Z "$name" 2>&1 | grep -c 'd27a7c85-2df6-4245-b345-5f24252e80f0' || true)"
-            total=$((total + n))
-          done <<< "$(docker ps -a --format '{{.Names}}')"
-          printf 'request_d27a7c85_shard_lines=%d\n' "$total"
+          docker ps -a --format '{{.Names}}' | grep '^vecta-shard-' | while IFS= read -r name; do
+            docker logs --since 2026-12-20T14:57:30Z --until 2026-12-20T14:58:30Z "$name" 2>&1 \
+              | grep 'd27a7c85-2df6-4245-b345-5f24252e80f0' \
+              | grep -oE 'session[_-]?id[=:"[:space:]]+[A-Za-z0-9_-]{8,}' \
+              | sed "s/^/container=$name /" || true
+          done
+
+      - name: Shiyao last activity time (time only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${DIAG_TENANT:?}" "${DIAG_LEDGER:?}" "${DIAG_LOGIN:?}"
+          docker exec -i openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -A -t -v ON_ERROR_STOP=1 \
+            -v tenant="$DIAG_TENANT" -v ledger="$DIAG_LEDGER" -v login="$DIAG_LOGIN" -f - <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout='20s';
+          SET LOCAL TIME ZONE 'Asia/Shanghai';
+          SELECT src, max(at)::timestamp(0) AS last_at_cst FROM (
+            SELECT 'event' AS src, created_at AS at FROM fruit.v4_inventory_events WHERE ledger_subject_id = :'ledger'
+            UNION ALL
+            SELECT 'draft', created_at FROM fruit.v4_business_policy_versions WHERE tenant_id = :'tenant' AND created_by = :'login'
+          ) x GROUP BY src ORDER BY 2 DESC;
+          ROLLBACK;
+          SQL
