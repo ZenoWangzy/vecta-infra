@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WF = ROOT / ".github/workflows"
 OVERFLOW = WF / "read-only-overflow-windows.yml"
 TRACE = WF / "read-only-trace-breakdown.yml"
-IDLE = WF / "read-only-operator-idle.yml"
+IDLE = WF / "read-only-ledger-idle.yml"
 TOOLS = WF / "read-only-fruit-workbench-tools.yml"
 WORKFLOWS = (OVERFLOW, TRACE, IDLE, TOOLS)
 
@@ -100,8 +100,6 @@ def run_idle_with_fake_docker(script, exec_out, exec_fail):
     env = dict(os.environ)
     env.update({
         "PATH": f"{work}:{env['PATH']}",
-        "OP_EMPLOYEE_ID": "00000000-0000-4000-8000-000000000001",
-        "OP_LOGIN": "sample_login",
         "OP_TENANT_ID": "00000000-0000-4000-8000-000000000002",
         "OP_LEDGER_ID": "00000000-0000-4000-8000-000000000003",
         "FAKE_EXEC_OUT": exec_out,
@@ -112,19 +110,28 @@ def run_idle_with_fake_docker(script, exec_out, exec_fail):
 
 def check_idle_behaviour():
     text = IDLE.read_text(encoding="utf-8")
-    step = step_block(text, "Has records for the operator (no counts printed)")
+    step = step_block(text, "Ledger has records and idle state (no counts printed)")
 
-    empty = run_idle_with_fake_docker(step, "0|0", exec_fail=False)
-    assert empty.returncode != 0, "no records must be non-zero"
+    # output is "<ledger events total>|<ledger events in 30 min>|<drafts in tenant in 30 min>"
+    empty = run_idle_with_fake_docker(step, "0|0|0", exec_fail=False)
+    assert empty.returncode != 0, "no ledger events must be non-zero"
     assert empty.stdout.strip() == "has_records=no", empty.stdout + empty.stderr
 
-    idle = run_idle_with_fake_docker(step, "1|0", exec_fail=False)
-    assert idle.returncode == 0, idle.stderr
-    assert idle.stdout.splitlines() == ["has_records=yes", "operator_idle_over_30min=yes"], idle.stdout
+    only_drafts = run_idle_with_fake_docker(step, "0|0|1", exec_fail=False)
+    assert only_drafts.returncode != 0, "draft activity alone must not pass as records"
+    assert "yes" not in only_drafts.stdout, "no ledger events must never print yes"
 
-    active = run_idle_with_fake_docker(step, "3|2", exec_fail=False)
+    idle = run_idle_with_fake_docker(step, "1|0|0", exec_fail=False)
+    assert idle.returncode == 0, idle.stderr
+    assert idle.stdout.splitlines() == ["has_records=yes", "ledger_idle_over_30min=yes"], idle.stdout
+
+    active = run_idle_with_fake_docker(step, "3|2|0", exec_fail=False)
     assert active.returncode == 0, active.stderr
-    assert active.stdout.splitlines() == ["has_records=yes", "operator_idle_over_30min=no"], active.stdout
+    assert active.stdout.splitlines() == ["has_records=yes", "ledger_idle_over_30min=no"], active.stdout
+
+    draft_active = run_idle_with_fake_docker(step, "1|0|1", exec_fail=False)
+    assert draft_active.returncode == 0, draft_active.stderr
+    assert draft_active.stdout.splitlines() == ["has_records=yes", "ledger_idle_over_30min=no"], draft_active.stdout
 
     failed = run_idle_with_fake_docker(step, "", exec_fail=True)
     assert failed.returncode != 0 and "query_failed" in failed.stdout, failed.stdout + failed.stderr
@@ -173,10 +180,11 @@ def main() -> None:
 
     idle = texts[IDLE]
     assert "SET LOCAL ROLE fruit_v4_runtime" in idle, "idle query runs as the runtime role"
-    assert "\\getenv emp OP_EMPLOYEE_ID" in idle and "-e OP_EMPLOYEE_ID" in idle and "-v emp=" not in idle, "identifiers from env"
-    assert "has_records=" in idle and "operator_idle_over_30min=" in idle and "matched_rows" not in idle, "only the two state lines are printed"
-    assert "count(*), count(*) FILTER" in idle and "interval '30 minutes'" in idle, "30-minute window counted in SQL"
-    assert "count(*)" in idle and "tenant_id = :'tenant'" in idle, "tenant filter and count"
+    assert "\\getenv tenant OP_TENANT_ID" in idle and "\\getenv ledger OP_LEDGER_ID" in idle, "identifiers from env"
+    assert "DIAG_OPERATOR_EMPLOYEE" not in idle and "DIAG_OPERATOR_LOGIN" not in idle, "no person identifier"
+    assert "submitted_by_employee_id" not in idle and "created_by" not in idle, "no person filter on either leg"
+    assert "has_records=" in idle and "ledger_idle_over_30min=" in idle and "matched_rows" not in idle, "only the two state lines are printed"
+    assert "interval '30 minutes'" in idle and "tenant_id = :'tenant'" in idle and "ledger_subject_id = :'ledger'" in idle, "ledger and tenant scope"
     assert "exit 1" in idle.split("has_records=no", 1)[1].split("fi", 1)[0], "no records exits non-zero"
 
     tools = texts[TOOLS]
