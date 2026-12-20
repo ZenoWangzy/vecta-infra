@@ -60,9 +60,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT INT TERM
           for label in A B; do
             if [[ "$label" == A ]]; then since="$WINDOW_A_SINCE"; until="$WINDOW_A_UNTIL"; else since="$WINDOW_B_SINCE"; until="$WINDOW_B_UNTIL"; fi
-            log="$(mktemp)"
+            log="$tmp_dir/$label.log"
             if ! docker logs --since "$since" --until "$until" openclaw-litellm >"$log" 2>&1; then
               echo "log_read_failed window=$label"
               exit 1
@@ -78,11 +80,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT INT TERM
           names="$(docker ps -a --format '{{.Names}}')" || { echo "log_read_failed container_list"; exit 1; }
           total=0
           while IFS= read -r name; do
             case "$name" in vecta-shard-*) ;; *) continue ;; esac
-            log="$(mktemp)"
+            log="$tmp_dir/shard.log"
             if ! docker logs --since "$WINDOW_A_SINCE" --until "$WINDOW_A_UNTIL" "$name" >"$log" 2>&1; then
               echo "log_read_failed shard"
               exit 1
