@@ -112,31 +112,30 @@ def run_idle_with_fake_docker(script, exec_out, exec_fail):
 
 def check_idle_behaviour():
     text = IDLE.read_text(encoding="utf-8")
-    step = step_block(text, "Ledger has records and idle state (no counts printed)")
+    step = step_block(text, "Ledger activity in the last 30 minutes (yes, no or unknown; no counts printed)")
 
-    # output is "<ledger events total>|<ledger events in 30 min>|<drafts in tenant in 30 min>"
-    empty = run_idle_with_fake_docker(step, "0|0|0", exec_fail=False)
-    assert empty.returncode != 0, "no ledger events must be non-zero"
-    assert empty.stdout.strip() == "has_records=no", empty.stdout + empty.stderr
-
-    only_drafts = run_idle_with_fake_docker(step, "0|0|1", exec_fail=False)
-    assert only_drafts.returncode != 0, "draft activity alone must not pass as records"
-    assert "yes" not in only_drafts.stdout, "no ledger events must never print yes"
-
-    idle = run_idle_with_fake_docker(step, "1|0|0", exec_fail=False)
-    assert idle.returncode == 0, idle.stderr
-    assert idle.stdout.splitlines() == ["has_records=yes", "ledger_idle_over_30min=yes"], idle.stdout
-
-    active = run_idle_with_fake_docker(step, "3|2|0", exec_fail=False)
-    assert active.returncode == 0, active.stderr
-    assert active.stdout.splitlines() == ["has_records=yes", "ledger_idle_over_30min=no"], active.stdout
-
-    draft_active = run_idle_with_fake_docker(step, "1|0|1", exec_fail=False)
-    assert draft_active.returncode == 0, draft_active.stderr
-    assert draft_active.stdout.splitlines() == ["has_records=yes", "ledger_idle_over_30min=no"], draft_active.stdout
+    # output is "<ledger events total>|<ledger events in 30 min>|<drafts in 30 min as t or f>"
+    unknown_cases = {
+        "0|0|f": "no ledger events history: unknown",
+        "0|0|t": "drafts without events history: unknown",
+        "garbage": "malformed output: unknown",
+    }
+    for output, reason in unknown_cases.items():
+        result = run_idle_with_fake_docker(step, output, exec_fail=False)
+        assert result.returncode != 0, reason
+        assert result.stdout.strip() == "active_30min=unknown", (reason, result.stdout)
 
     failed = run_idle_with_fake_docker(step, "", exec_fail=True)
-    assert failed.returncode != 0 and "query_failed" in failed.stdout, failed.stdout + failed.stderr
+    assert failed.returncode != 0 and failed.stdout.strip() == "active_30min=unknown", failed.stdout + failed.stderr
+
+    quiet = run_idle_with_fake_docker(step, "3|0|f", exec_fail=False)
+    assert quiet.returncode == 0 and quiet.stdout.strip() == "active_30min=no", quiet.stdout + quiet.stderr
+
+    events = run_idle_with_fake_docker(step, "3|2|f", exec_fail=False)
+    assert events.returncode == 0 and events.stdout.strip() == "active_30min=yes", events.stdout + events.stderr
+
+    drafts = run_idle_with_fake_docker(step, "3|0|t", exec_fail=False)
+    assert drafts.returncode == 0 and drafts.stdout.strip() == "active_30min=yes", drafts.stdout + drafts.stderr
 
 
 def run_tools_program(text, hermes_home):
@@ -241,9 +240,11 @@ def main() -> None:
     assert "\\getenv tenant OP_TENANT_ID" in idle and "\\getenv ledger OP_LEDGER_ID" in idle, "identifiers from env"
     assert "DIAG_OPERATOR_EMPLOYEE" not in idle and "DIAG_OPERATOR_LOGIN" not in idle, "no person identifier"
     assert "submitted_by_employee_id" not in idle and "created_by" not in idle, "no person filter on either leg"
-    assert "has_records=" in idle and "ledger_idle_over_30min=" in idle and "matched_rows" not in idle, "only the two state lines are printed"
+    assert "active_30min=yes" in idle and "active_30min=no" in idle and "active_30min=unknown" in idle and "matched_rows" not in idle, "only the three states are printed"
+    assert "fruit.processing_entry_drafts" in idle and "fruit.v4_controlled_entry_candidate_versions" in idle, "both draft tables read"
+    assert "v4_business_policy_versions" not in idle, "rule version table is not a draft"
+    assert idle.index("drafts_recent") < idle.index("SET LOCAL ROLE fruit_v4_runtime"), "draft leg runs before the runtime role is set"
     assert "interval '30 minutes'" in idle and "tenant_id = :'tenant'" in idle and "ledger_subject_id = :'ledger'" in idle, "ledger and tenant scope"
-    assert "exit 1" in idle.split("has_records=no", 1)[1].split("fi", 1)[0], "no records exits non-zero"
 
     tools = texts[TOOLS]
     assert "mcp_schema_cache.json" in tools and "HERMES_HOME" in tools, "cache path"
