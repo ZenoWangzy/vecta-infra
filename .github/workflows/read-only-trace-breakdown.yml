@@ -1,0 +1,60 @@
+name: Read-only trace breakdown
+
+on:
+  workflow_dispatch:
+    inputs:
+      trace_id:
+        description: "32 lowercase hex characters"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: [self-hosted, mypc, prod-build]
+    timeout-minutes: 8
+    env:
+      TRACE_ID: ${{ inputs.trace_id }}
+    steps:
+      - name: Refuse root runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(id -u)" == "0" ]]; then
+            echo "runner is root, stop"
+            exit 1
+          fi
+
+      - name: Validate trace id
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TRACE_ID" =~ ^[a-f0-9]{32}$ ]] || { echo "trace_id must be 32 lowercase hex"; exit 1; }
+
+      - name: Trace rows with fixed columns only
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -i openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -q -A -v ON_ERROR_STOP=1 -v tid="$TRACE_ID" -f - <<'SQL' | tee trace-rows.jsonl
+          \set QUIET 1
+          \pset tuples_only on
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout='20s';
+          SELECT jsonb_build_object(
+            'trace_id', e.trace_id,
+            'span_id', e.span_id,
+            'span', e.span,
+            'event', e.event,
+            'service', e.service,
+            'started_at', e.started_at,
+            'duration_ms', e.duration_ms,
+            'model', e.model,
+            'prompt_tokens', e.prompt_tokens,
+            'completion_tokens', e.completion_tokens
+          )::text
+          FROM trace_events e
+          WHERE e.trace_id = :'tid'
+          ORDER BY e.started_at, e.id;
+          ROLLBACK;
+          SQL

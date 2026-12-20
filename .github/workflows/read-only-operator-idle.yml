@@ -1,0 +1,54 @@
+name: Read-only operator idle check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: [self-hosted, mypc, prod-build]
+    timeout-minutes: 5
+    env:
+      OP_EMPLOYEE_ID: ${{ vars.DIAG_OPERATOR_EMPLOYEE_ID }}
+      OP_LOGIN: ${{ vars.DIAG_OPERATOR_LOGIN }}
+      OP_TENANT_ID: ${{ vars.DIAG_OPERATOR_TENANT_ID }}
+      OP_LEDGER_ID: ${{ vars.DIAG_OPERATOR_LEDGER_ID }}
+    steps:
+      - name: Refuse root runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(id -u)" == "0" ]]; then
+            echo "runner is root, stop"
+            exit 1
+          fi
+
+      - name: Check repo variables are set
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in OP_EMPLOYEE_ID OP_LOGIN OP_TENANT_ID OP_LEDGER_ID; do
+            [[ -n "${!name:-}" ]] || { echo "missing repo variable for $name"; exit 1; }
+          done
+
+      - name: Operator idle over 30 minutes
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -i openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -q -A -t -v ON_ERROR_STOP=1 \
+            -v emp="$OP_EMPLOYEE_ID" -v login="$OP_LOGIN" -v tenant="$OP_TENANT_ID" -v ledger="$OP_LEDGER_ID" -f - <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout='20s';
+          SELECT 'operator_idle_over_30min=' || CASE
+            WHEN max(at) IS NULL OR max(at) < now() - interval '30 minutes' THEN 'yes'
+            ELSE 'no' END
+          FROM (
+            SELECT created_at AS at FROM fruit.v4_inventory_events
+            WHERE submitted_by_employee_id = :'emp' AND ledger_subject_id = :'ledger'
+            UNION ALL
+            SELECT created_at FROM fruit.v4_business_policy_versions
+            WHERE tenant_id = :'tenant' AND created_by = :'login'
+          ) x;
+          ROLLBACK;
+          SQL

@@ -1,0 +1,80 @@
+name: Read-only overflow windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      window_a_since:
+        description: "UTC ISO time with Z"
+        required: true
+        type: string
+      window_a_until:
+        description: "UTC ISO time with Z"
+        required: true
+        type: string
+      window_b_since:
+        description: "UTC ISO time with Z"
+        required: true
+        type: string
+      window_b_until:
+        description: "UTC ISO time with Z"
+        required: true
+        type: string
+      request_id:
+        description: "UUID request id"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: [self-hosted, mypc, prod-build]
+    timeout-minutes: 8
+    env:
+      WINDOW_A_SINCE: ${{ inputs.window_a_since }}
+      WINDOW_A_UNTIL: ${{ inputs.window_a_until }}
+      WINDOW_B_SINCE: ${{ inputs.window_b_since }}
+      WINDOW_B_UNTIL: ${{ inputs.window_b_until }}
+      REQUEST_ID: ${{ inputs.request_id }}
+    steps:
+      - name: Refuse root runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(id -u)" == "0" ]]; then
+            echo "runner is root, stop"
+            exit 1
+          fi
+
+      - name: Validate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          ts='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+          for v in "$WINDOW_A_SINCE" "$WINDOW_A_UNTIL" "$WINDOW_B_SINCE" "$WINDOW_B_UNTIL"; do
+            [[ "$v" =~ $ts ]] || { echo "window timestamp must be UTC ISO with Z"; exit 1; }
+          done
+          [[ "$REQUEST_ID" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]] || { echo "request_id must be a lowercase UUID"; exit 1; }
+
+      - name: Context overflow numbers in the two windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          for label in A B; do
+            if [[ "$label" == A ]]; then since="$WINDOW_A_SINCE"; until="$WINDOW_A_UNTIL"; else since="$WINDOW_B_SINCE"; until="$WINDOW_B_UNTIL"; fi
+            hits="$(docker logs --since "$since" --until "$until" openclaw-litellm 2>&1 \
+              | grep -oE '(ContextWindowExceeded|contextwindowexceeded|maximum context|[0-9]{4,} ?tokens?|tokens?[^0-9]{0,15}[0-9]{4,})[^0-9]{0,40}[0-9]{4,}|maximum[^0-9]{0,40}[0-9]{4,}' || true)"
+            printf 'window=%s fragment_count=%s\n' "$label" "$(printf '%s' "$hits" | grep -c . || true)"
+            printf '%s\n' "$hits" | grep -oE '[0-9]{4,}' | sed "s/^/window=$label number=/" || true
+          done
+
+      - name: Shard session id for the request in window A
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker ps -a --format '{{.Names}}' | grep '^vecta-shard-' | while IFS= read -r name; do
+            docker logs --since "$WINDOW_A_SINCE" --until "$WINDOW_A_UNTIL" "$name" 2>&1 \
+              | grep -F -- "$REQUEST_ID" \
+              | grep -oE 'session[_-]?id[=:"[:space:]]+[A-Za-z0-9_-]{8,}' \
+              | sed "s/^/container=$name /" || true
+          done
