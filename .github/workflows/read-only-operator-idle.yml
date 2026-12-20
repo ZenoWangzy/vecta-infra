@@ -10,10 +10,10 @@ jobs:
     runs-on: [self-hosted, mypc, prod-build]
     timeout-minutes: 5
     env:
-      OP_EMPLOYEE_ID: ${{ vars.DIAG_OPERATOR_EMPLOYEE_ID }}
-      OP_LOGIN: ${{ vars.DIAG_OPERATOR_LOGIN }}
-      OP_TENANT_ID: ${{ vars.DIAG_OPERATOR_TENANT_ID }}
-      OP_LEDGER_ID: ${{ vars.DIAG_OPERATOR_LEDGER_ID }}
+      OP_EMPLOYEE_ID: ${{ secrets.DIAG_OPERATOR_EMPLOYEE }}
+      OP_LOGIN: ${{ secrets.DIAG_OPERATOR_LOGIN }}
+      OP_TENANT_ID: ${{ secrets.DIAG_OPERATOR_TENANT }}
+      OP_LEDGER_ID: ${{ secrets.DIAG_OPERATOR_LEDGER }}
     steps:
       - name: Refuse root runner
         shell: bash
@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           for name in OP_EMPLOYEE_ID OP_LOGIN OP_TENANT_ID OP_LEDGER_ID; do
-            [[ -n "${!name:-}" ]] || { echo "missing repo variable for $name"; exit 1; }
+            [[ -n "${!name:-}" ]] || { echo "missing secret for $name"; exit 1; }
           done
 
       - name: Operator idle over 30 minutes

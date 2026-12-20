@@ -68,13 +68,13 @@ jobs:
             printf '%s\n' "$hits" | grep -oE '[0-9]{4,}' | sed "s/^/window=$label number=/" || true
           done
 
-      - name: Shard session id for the request in window A
+      - name: Count shard log lines for the request in window A
         shell: bash
         run: |
           set -euo pipefail
-          docker ps -a --format '{{.Names}}' | grep '^vecta-shard-' | while IFS= read -r name; do
-            docker logs --since "$WINDOW_A_SINCE" --until "$WINDOW_A_UNTIL" "$name" 2>&1 \
-              | grep -F -- "$REQUEST_ID" \
-              | grep -oE 'session[_-]?id[=:"[:space:]]+[A-Za-z0-9_-]{8,}' \
-              | sed "s/^/container=$name /" || true
-          done
+          total=0
+          while IFS= read -r name; do
+            n="$(docker logs --since "$WINDOW_A_SINCE" --until "$WINDOW_A_UNTIL" "$name" 2>&1 | grep -c -F -- "$REQUEST_ID" || true)"
+            total=$((total + n))
+          done < <(docker ps -a --format '{{.Names}}' | grep '^vecta-shard-' || true)
+          printf 'request_line_count=%d\n' "$total"

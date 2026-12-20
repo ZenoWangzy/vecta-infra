@@ -49,6 +49,11 @@ def main() -> None:
     assert "operator_idle_over_30min=" in idle, "idle check prints one line"
     assert "-v emp=" in idle and ":'emp'" in idle, "operator ids passed as psql variables"
 
+    for rel in WORKFLOWS:
+        assert "vars." not in (ROOT / rel).read_text(encoding="utf-8"), f"{rel}: identifiers come from secrets, not variables"
+    assert "secrets.DIAG_OPERATOR_LEDGER" in idle and "secrets.DIAG_OPERATOR_TENANT" in idle, "idle identifiers from secrets"
+    assert "request_line_count=" in overflow and "session" not in overflow.lower().split("count shard log lines")[-1], "shard step prints a count only"
+
     print("read-only diagnostic workflow contract: ok")
 
 
