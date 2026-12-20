@@ -401,6 +401,7 @@ printf '/dev/fake 100000000 1 %s 1%% /\\n' "$value"
 set -eu
 printf 'systemctl %s\\n' "$*" >> "$FAKE_CALLS"
 [ "$*" = 'start --wait cihost-build-capacity-reclaim.service' ]
+if [ "${FAKE_SYSTEMCTL_FAIL:-0}" = 1 ]; then exit 1; fi
 """,
         )
         write_executable(
@@ -408,8 +409,9 @@ printf 'systemctl %s\\n' "$*" >> "$FAKE_CALLS"
             """#!/bin/sh
 set -eu
 printf 'flock %s\\n' "$*" >> "$FAKE_CALLS"
-[ "$1" = /var/lib/vecta-docker-lock/build.lock ]
-shift
+[ "$1" = -w ] && [ "$2" = 900 ] && [ "$3" = /var/lib/vecta-docker-lock/build.lock ]
+if [ "${FAKE_FLOCK_FAIL:-0}" = 1 ]; then exit 1; fi
+shift 3
 exec "$@"
 """,
         )
@@ -424,6 +426,9 @@ printf 'docker %s\\n' "$*" >> "$FAKE_CALLS"
 
         def run(
             readings: tuple[int, ...],
+            *,
+            systemctl_fail: bool = False,
+            flock_fail: bool = False,
         ) -> tuple[subprocess.CompletedProcess[str], str]:
             df_values.write_text("".join(f"{value}\n" for value in readings))
             calls.write_text("")
@@ -435,6 +440,8 @@ printf 'docker %s\\n' "$*" >> "$FAKE_CALLS"
                     "PATH": f"{fake_bin}:{os.environ['PATH']}",
                     "FAKE_CALLS": str(calls),
                     "FAKE_DF_VALUES": str(df_values),
+                    "FAKE_SYSTEMCTL_FAIL": "1" if systemctl_fail else "0",
+                    "FAKE_FLOCK_FAIL": "1" if flock_fail else "0",
                 },
                 text=True,
                 capture_output=True,
@@ -455,15 +462,51 @@ printf 'docker %s\\n' "$*" >> "$FAKE_CALLS"
         )
         assert "flock " not in reclaimed_calls and "docker builder prune" not in reclaimed_calls
 
+        service_failed_then_pruned, service_failed_calls = run(
+            (10000000, 20000000, 65000000), systemctl_fail=True
+        )
+        assert service_failed_then_pruned.returncode == 0
+        assert (
+            "reclaim service failed rc=1, continuing to prune"
+            in service_failed_then_pruned.stderr
+        )
+        assert service_failed_calls.count("df -Pk .") == 3
+        assert "docker builder prune" in service_failed_calls
+
+        service_failed_and_insufficient, _ = run(
+            (10000000, 20000000, 30000000), systemctl_fail=True
+        )
+        assert service_failed_and_insufficient.returncode != 0
+        assert (
+            "reclaim service failed rc=1, continuing to prune"
+            in service_failed_and_insufficient.stderr
+        )
+        assert "initial=10000000KiB" in service_failed_and_insufficient.stderr
+        assert "after_service=20000000KiB" in service_failed_and_insufficient.stderr
+        assert "after_prune=30000000KiB" in service_failed_and_insufficient.stderr
+        assert service_failed_and_insufficient.stderr.count("KiB") == 3
+
         insufficient, insufficient_calls = run((10000000, 20000000, 30000000))
         assert insufficient.returncode != 0
         assert "initial=10000000KiB" in insufficient.stderr
         assert "after_service=20000000KiB" in insufficient.stderr
         assert "after_prune=30000000KiB" in insufficient.stderr
         assert (
-            "flock /var/lib/vecta-docker-lock/build.lock docker builder prune "
+            "flock -w 900 /var/lib/vecta-docker-lock/build.lock docker builder prune "
             "--force --filter until=2h"
         ) in insufficient_calls
+
+        flock_timed_out, flock_timed_out_calls = run(
+            (10000000, 20000000, 30000000), flock_fail=True
+        )
+        assert flock_timed_out.returncode != 0
+        assert "docker builder prune failed rc=1" in flock_timed_out.stderr
+        assert "initial=10000000KiB" in flock_timed_out.stderr
+        assert "after_service=20000000KiB" in flock_timed_out.stderr
+        assert "after_prune=30000000KiB" in flock_timed_out.stderr
+        assert flock_timed_out.stderr.count("KiB") == 3
+        assert flock_timed_out_calls.count("df -Pk .") == 3
+        assert "\ndocker builder prune " not in flock_timed_out_calls
 
 
 def assert_provisioning_contract() -> None:

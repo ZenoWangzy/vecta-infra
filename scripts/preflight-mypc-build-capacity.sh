@@ -14,14 +14,28 @@ if [ "$initial_kb" -ge "$minimum_kb" ]; then
   exit 0
 fi
 
-systemctl start --wait "$service"
+if systemctl start --wait "$service"; then
+  :
+else
+  service_rc=$?
+  printf 'reclaim service failed rc=%s, continuing to prune\n' "$service_rc" >&2
+fi
 after_service_kb="$(read_available_kb)"
 if [ "$after_service_kb" -ge "$minimum_kb" ]; then
   exit 0
 fi
 
-flock "$docker_lock" docker builder prune --force --filter until=2h
+if flock -w 900 "$docker_lock" docker builder prune --force --filter until=2h; then
+  prune_rc=0
+else
+  prune_rc=$?
+fi
 after_prune_kb="$(read_available_kb)"
+if [ "$prune_rc" -ne 0 ]; then
+  printf 'docker builder prune failed rc=%s; available readings: initial=%sKiB after_service=%sKiB after_prune=%sKiB\n' \
+    "$prune_rc" "$initial_kb" "$after_service_kb" "$after_prune_kb" >&2
+  exit 1
+fi
 if [ "$after_prune_kb" -ge "$minimum_kb" ]; then
   exit 0
 fi
