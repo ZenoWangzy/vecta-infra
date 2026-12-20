@@ -49,7 +49,7 @@ jobs:
 
           def roots():
               seen = []
-              for candidate in (os.environ.get("HERMES_HOME"), "/opt/data", "/data/vecta/hermes/profiles"):
+              for candidate in (os.environ.get("HERMES_HOME"), "/opt/data", "/data/vecta/hermes/profiles", "/data/openclaw/hermes"):
                   if candidate and os.path.isdir(candidate) and candidate not in seen:
                       seen.append(candidate)
               return seen
@@ -88,6 +88,9 @@ jobs:
 
 
           homes = sorted({home for root in roots() for home in profile_homes(root)})
+          if not homes:
+              out("profiles_found", "unknown")
+              raise SystemExit(1)
           out("profiles_found", len(homes))
           for index, home in enumerate(homes, 1):
               prefix = f"profile_{index}."

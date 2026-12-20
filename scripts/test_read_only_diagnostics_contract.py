@@ -181,7 +181,7 @@ def check_tools_behaviour():
         assert expected in lines, (expected, ok.stdout)
     assert str(work) not in ok.stdout, "no paths in output"
     empty = run_tools_program(text, work / "empty")
-    assert empty.returncode == 0 and "profiles_found=0" in empty.stdout.splitlines(), empty.stdout + empty.stderr
+    assert empty.returncode != 0 and "profiles_found=unknown" in empty.stdout.splitlines(), empty.stdout + empty.stderr
 
 
 def check_temp_cleanup(text, fail_logs, step_name):
@@ -244,6 +244,9 @@ def main() -> None:
     assert "fruit.processing_entry_drafts" in idle and "fruit.v4_controlled_entry_candidate_versions" in idle, "both draft tables read"
     assert "v4_business_policy_versions" not in idle, "rule version table is not a draft"
     assert idle.index("drafts_recent") < idle.index("SET LOCAL ROLE fruit_v4_runtime"), "draft leg runs before the runtime role is set"
+    assert idle.index("rolbypassrls") < idle.index("fruit.processing_entry_drafts"), "connection identity is checked before any draft query"
+    assert "rolsuper" in idle and "\\if :privileged" in idle and "SELECT 1/0" in idle, "unprivileged identity stops with unknown"
+    assert "2>\"$err_file\"" in idle and "EXIT INT TERM" in idle, "psql errors go to a temp file"
     assert "interval '30 minutes'" in idle and "tenant_id = :'tenant'" in idle and "ledger_subject_id = :'ledger'" in idle, "ledger and tenant scope"
 
     tools = texts[TOOLS]
@@ -254,6 +257,7 @@ def main() -> None:
     assert "profiles_found" in tools and "/data/vecta/hermes/profiles" in tools, "profiles discovered by cache path, not a fixed name"
     assert '"absent"' not in tools and "absent" not in tools.split("PY", 1)[1].lower(), "unreadable fields unknown"
 
+    assert "EXIT INT TERM" in texts[OVERFLOW], "overflow temp cleanup also on signals"
     check_overflow_behaviour()
     check_idle_behaviour()
     check_tools_behaviour()

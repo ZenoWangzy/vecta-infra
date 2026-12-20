@@ -34,12 +34,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          out="$(docker exec -i -e OP_TENANT_ID -e OP_LEDGER_ID openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -q -A -t -v ON_ERROR_STOP=1 -f - <<'SQL'
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT INT TERM
+          out="$(docker exec -i -e OP_TENANT_ID -e OP_LEDGER_ID openclaw-postgres psql -U openclaw_poc -d openclaw_poc -X -q -A -t -v ON_ERROR_STOP=1 -f - 2>"$err_file" <<'SQL'
           \getenv tenant OP_TENANT_ID
           \getenv ledger OP_LEDGER_ID
           BEGIN READ ONLY;
           SET LOCAL statement_timeout='20s';
           SELECT set_config('app.current_tenant', :'tenant', true) \g /dev/null
+          SELECT (r.rolsuper OR r.rolbypassrls)::int AS privileged FROM pg_roles r WHERE r.rolname = current_user \gset
+          \if :privileged
           SELECT (
             EXISTS (SELECT 1 FROM fruit.v4_controlled_entry_candidate_versions
               WHERE tenant_id = :'tenant' AND ledger_subject_id = :'ledger'
@@ -50,6 +54,9 @@ jobs:
                   WHERE tenant_id = :'tenant' AND ledger_subject_id = :'ledger')
                 AND created_at > now() - interval '30 minutes')
           ) AS drafts_recent \gset
+          \else
+          SELECT 1/0;
+          \endif
           SELECT set_config('app.current_employee', COALESCE((SELECT employee_id FROM fruit.v4_employee_ledger_subjects
             WHERE tenant_id = :'tenant' AND ledger_subject_id = :'ledger' ORDER BY employee_id LIMIT 1), ''), true) \g /dev/null
           SET LOCAL ROLE fruit_v4_runtime;
