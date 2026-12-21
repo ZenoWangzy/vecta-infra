@@ -16,7 +16,8 @@ OVERFLOW = WF / "read-only-overflow-windows.yml"
 TRACE = WF / "read-only-trace-breakdown.yml"
 IDLE = WF / "read-only-ledger-idle.yml"
 TOOLS = WF / "read-only-fruit-workbench-tools.yml"
-WORKFLOWS = (OVERFLOW, TRACE, IDLE, TOOLS)
+DISK = WF / "read-only-mypc-build-disk.yml"
+WORKFLOWS = (OVERFLOW, TRACE, IDLE, TOOLS, DISK)
 
 SPAN_RE = r"^(hermes[.]|fleet[.]|channel[.]|fruit|mcp__|tool|runtime|model|llm)([A-Za-z_.:-]|[vV]4)*$"
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -217,6 +218,14 @@ def main() -> None:
     texts = {path: path.read_text(encoding="utf-8") for path in WORKFLOWS}
     for path, text in texts.items():
         check_static(path, text)
+
+    disk = texts[DISK]
+    assert "timeout-minutes: 30" in disk, "disk scan needs room for a large root filesystem"
+    assert "df -P -B1 /" in disk, "read root filesystem capacity in bytes"
+    assert "docker system df --format" in disk, "classify Docker daemon usage"
+    assert "du -x -B1 --max-depth=4 /" in disk, "classify root filesystem directories"
+    for command in ("docker system prune", "docker builder prune", "docker image rm", "systemctl start"):
+        assert command not in disk, f"disk diagnostic must not mutate production state: {command}"
 
     trace = texts[TRACE]
     assert "SET LOCAL ROLE fleet_runtime" in trace, "trace query runs as a non-superuser role"
