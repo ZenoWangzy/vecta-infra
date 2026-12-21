@@ -1,0 +1,60 @@
+name: Read-only mypc build disk usage
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: [self-hosted, mypc, prod-build]
+    timeout-minutes: 30
+    steps:
+      - name: Refuse root runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(id -u)" == "0" ]]; then
+            echo "runner is root, stop"
+            exit 1
+          fi
+
+      - name: Read filesystem and Docker usage without resource names
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'runner_user=%s\n' "$(id -un)"
+          printf 'filesystem_usage_bytes:\n'
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          printf 'docker_root=%s\n' "$docker_root"
+          df -P -B1 /
+          for path in "$docker_root" /data/ocee /data/ocee/backups /home/github-runner /var/log; do
+            if [[ -e "$path" ]]; then
+              df -P -B1 "$path" | tail -n 1
+            else
+              printf 'filesystem_path_missing=%s\n' "$path"
+            fi
+          done
+          printf 'docker_daemon_usage: type|total|active|size|reclaimable\n'
+          docker system df --format '{{.Type}}|{{.TotalCount}}|{{.Active}}|{{.Size}}|{{.Reclaimable}}'
+          scratch="$(mktemp -d "$RUNNER_TEMP/mypc-build-disk.XXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT INT TERM
+          output="$scratch/du.tsv"
+          errors="$scratch/du.err"
+          du_rc=0
+          du -x -B1 --max-depth=4 / >"$output" 2>"$errors" || du_rc=$?
+          printf 'filesystem_directory_usage_bytes:\n'
+          awk -F '\t' '
+            $2 == "/" ||
+            $2 ~ /^\/[^/]+$/ ||
+            $2 == "/data/ocee" ||
+            $2 ~ /^\/data\/ocee\/[^/]+$/ ||
+            $2 ~ /^\/home\/[^/]+$/ ||
+            $2 ~ /^\/home\/github-runner\/[^/]+$/ ||
+            $2 == "/var/lib" ||
+            $2 == "/var/log" ||
+            $2 == "/var/lib/docker" ||
+            $2 ~ /^\/var\/lib\/docker\/[^/]+$/ { print }
+          ' "$output" | sort -n
+          printf 'directory_scan_status=%s unreadable_or_other_error_lines=%s\n' \
+            "$du_rc" "$(wc -l <"$errors")"
