@@ -135,7 +135,7 @@ jobs:
           GH_TOKEN: ${{ secrets.VECTA_PRODUCTION_READ_TOKEN }}
         run: |
           set -euo pipefail
-          deployments="$(gh api 'repos/ZenoWangzy/vecta/deployments?environment=production&per_page=100' --jq '.[] | [.id, .sha] | @tsv')"
+          deployments="$(gh api 'repos/ZenoWangzy/vecta/deployments?environment=production&per_page=100' --jq '.[] | select((try .payload.lane catch null) != "dist-hot-install") | [.id, .sha] | @tsv')"
           live_sha=""
           while IFS=$'\t' read -r deployment_id sha; do
             [[ -n "$deployment_id" ]] || continue
