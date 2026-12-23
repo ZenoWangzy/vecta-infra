@@ -320,6 +320,7 @@ def release_source_plan_proof(workflow: dict[str, object]) -> None:
     live = validate_steps[live_index]
     live_run = str(live.get("run", ""))
     assert "deployments?environment=production" in live_run
+    assert 'select(.payload.lane? != "dist-hot-install")' in live_run
     assert "statuses?per_page=1" in live_run
     assert "printf 'sha=%s\\n' \"$live_sha\" >> \"$GITHUB_OUTPUT\"" in live_run
 
