@@ -64,7 +64,7 @@ class ModelRoutingContract(unittest.TestCase):
         config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'roles/infra-bootstrap/templates/litellm-config.yaml.j2').read_text())
         router = config['router_settings']
         self.assertEqual(router['timeout'], 600)
-        self.assertLessEqual(router['stream_timeout'], 120)
+        self.assertLessEqual(router['stream_timeout'], 60)
         self.assertLess(router['stream_timeout'], router['timeout'])
 
 if __name__ == '__main__':
