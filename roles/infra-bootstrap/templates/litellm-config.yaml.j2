@@ -81,7 +81,7 @@ router_settings:
   # hung GLM stream hold 「确认撤单」 for 21 min (2x600 s + retry). stream_timeout
   # bounds silence, timeout bounds the whole call (VectA lesson llm-timeout-without-stall-bound).
   timeout: 600
-  stream_timeout: 120
+  stream_timeout: 60
   retry_after: 1
   disable_cooldowns: true
   retry_policy:
